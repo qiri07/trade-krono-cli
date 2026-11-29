@@ -54,6 +54,20 @@ from trade_krono_cli.risk_manager import SignalType, assess_signal_risk
 # ─────────────────────────────────────────────────────────────────────────────
 
 
+def _serialize_risk_alert(alert: object) -> dict[str, object]:
+    """把 RiskAlert 序列化为 JSON 友好的 dict（枚举转字符串）。"""
+    level = getattr(alert, "level", None)
+    level_value = getattr(level, "value", level)
+    return {
+        "level": level_value,
+        "message": getattr(alert, "message", ""),
+        "ticker": getattr(alert, "ticker", None),
+        "metric": getattr(alert, "metric", None),
+        "value": getattr(alert, "value", None),
+        "threshold": getattr(alert, "threshold", None),
+    }
+
+
 def _build_candidate_entry(c: StockCandidate) -> dict[str, object]:
     """构造单只候选的 JSON 条目（包含共振/风控/技术/基本面/回测）。"""
     entry: dict[str, object] = {
@@ -405,17 +419,17 @@ def main() -> None:
     analyzed: list[StockCandidate] = cast("list[StockCandidate]", analyzed_raw)
 
     # 更新技术面评分到共振结果
-    for c in analyzed:
-        tech_score = c.tech.score / 100.0 if c.tech else 0.5
+    for cand_obj in analyzed:
+        tech_score = cand_obj.tech.score / 100.0 if cand_obj.tech else 0.5
         # 重新评估风险
         risk_level, risk_alerts = assess_signal_risk(
-            ticker=c.code,
+            ticker=cand_obj.code,
             signal_type=SignalType.TREND_FOLLOWING,
             technical_score=tech_score,
             market_state=MarketState(market_state.value),
         )
-        c.risk_level = risk_level.value
-        c.risk_alerts = [a.__dict__ for a in risk_alerts]
+        cand_obj.risk_level = risk_level.value
+        cand_obj.risk_alerts = [_serialize_risk_alert(a) for a in risk_alerts]
 
     # 按共振综合分排序
     analyzed.sort(key=lambda c: -c.resonance_data.get("final_score", 0) if c.resonance_data else 0)
@@ -483,6 +497,14 @@ def main() -> None:
         encoding="utf-8",
     )
     logger.info(f"💾 结果已保存: {out_file} （{len(all_cands)} 只候选）")
+
+    # ── Step 6.5: 生成可读 Markdown 报告（雷达图 / 市场状态 / 风控 / 回测）──
+    try:
+        from scripts.combined_stock_markdown import write_markdown_report  # noqa: PLC0415
+
+        write_markdown_report(out_payload, out_file.parent)
+    except (OSError, ValueError, KeyError) as e:
+        logger.warning(f"Markdown 报告生成失败（不影响主流程）: {type(e).__name__}: {e}")
 
     # ── Step 7: 飞书推送（汇总 + 逐只）───────────────────────────
     if args.push:
