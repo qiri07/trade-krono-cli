@@ -90,10 +90,8 @@ def _build_candidate_entry(c: StockCandidate) -> dict[str, object]:
     # 新增：共振与风控数据
     if c.resonance_data:
         entry["resonance"] = c.resonance_data
-    if c.risk_level:
-        entry["risk_level"] = c.risk_level
-    if c.risk_alerts:
-        entry["risk_alerts"] = c.risk_alerts
+    entry["risk_level"] = c.risk_level if c.risk_level else None
+    entry["risk_alerts"] = c.risk_alerts if c.risk_alerts else []
 
     return entry
 

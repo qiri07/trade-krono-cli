@@ -803,3 +803,7 @@ def run_parameter_optimization(
         return getattr(result, metric, 0)
 
     return wfo.optimize(param_grid, objective, price_data, windows)
+
+
+# 向后兼容别名
+BacktestEngine = VectorizedBacktestEngine

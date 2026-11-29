@@ -81,7 +81,11 @@ def run_backtest(
     不实时获取 K 线（性能优先），约束通过 is_blocked 字段判断。
     """
     from trade_krono_cli.backtest_benchmarks import build_backtest_records
-    from trade_krono_cli.backtest_engine import BacktestEngine, BacktestResult  # noqa: PLC0415
+    from trade_krono_cli.backtest_engine import (
+        BacktestConfig,
+        BacktestResult,
+        VectorizedBacktestEngine,
+    )  # noqa: PLC0415
 
     # 选择主要 horizon（优先 5 日）
     primary_horizon = fixed_horizon
@@ -94,10 +98,23 @@ def run_backtest(
     if not bt_records:
         return BacktestResult.empty()
 
-    engine = BacktestEngine(
-        rebal_mode=rebal_mode,
-        fixed_horizon=primary_horizon,
+    # 构建配置
+    config = BacktestConfig(
+        start_date="2020-01-01",  # 实际会被记录日期覆盖
+        end_date="2030-12-31",
+        initial_capital=1_000_000.0,
+        commission_rate=0.0003,
+        stamp_tax_rate=0.001,
+        slippage_bps=5.0,
+        min_trade_interval=1,
+        max_positions=20,
+        position_sizing_method="atr",
+        risk_per_trade=0.02,
+        benchmark="sh.000001",
+        rebalance_freq="D",
     )
+
+    engine = VectorizedBacktestEngine(config=config)
 
     # 将 EvalRecord 的价格信息注入到 BacktestRecord（从本地缓存读取，不调用外部接口）
     record_price_map: dict[tuple[str, str], tuple[float, float]] = {}

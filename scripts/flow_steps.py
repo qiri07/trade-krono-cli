@@ -237,7 +237,7 @@ STEPS: list[Step] = [
             "--end",
             expected_trading_day(),
         ],
-        enabled_by_default=not NO_SYNC and not SKIP_HK,
+        enabled_by_default=False,
         depends_on=["check", "backup"],
         timeout=7200,
     ),
