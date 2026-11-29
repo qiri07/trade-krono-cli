@@ -17,42 +17,10 @@ import numpy as np
 import pandas as pd
 from loguru import logger
 
+# 兼容重导出：外部仍可通过 trade_krono_cli.backtest_engine 取到这两个类型
+from trade_krono_cli.backtest_benchmarks import BacktestRecord  # noqa: F401
+from trade_krono_cli.eval_data import BacktestResult  # noqa: F401
 from trade_krono_cli.risk_manager import MarketState, SignalType, calculate_position_size
-
-# ── 回测记录数据结构 ──────────────────────────────────────────────────────────
-
-
-@dataclass
-class BacktestRecord:
-    """回测单条信号的数据快照。"""
-
-    ticker: str
-    date: str
-    signal: str | None  # "BUY" / "HOLD" / "SELL"
-    entry_price: float | None
-    exit_price: float | None
-    horizon_days: int
-    pred_direction: str | None
-    actual_return_pct: float | None
-
-
-@dataclass
-class BacktestResult:
-    """单次完整回测的结果。"""
-
-    initial_capital: float = 1_000_000.0
-    final_value: float = 0.0
-    total_return_pct: float = 0.0
-    metrics: dict = field(default_factory=dict)
-    equity_curve: list[tuple[str, float]] = field(default_factory=list)
-    n_trades: int = 0
-    rebal_mode: str = "fixed_horizon"
-    records: list = field(default_factory=list)
-
-    @staticmethod
-    def empty() -> BacktestResult:
-        return BacktestResult()
-
 
 # ── 回测配置 ───────────────────────────────────────────────────────────────────
 
