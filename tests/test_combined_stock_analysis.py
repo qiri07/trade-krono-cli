@@ -38,6 +38,7 @@ from scripts.combined_stock_collect import _codes_from_czsc_csv, collect_source_
 from scripts.combined_stock_intersect import build_intersection
 from scripts.combined_stock_models import BacktestView, KronosView, StockCandidate
 from trade_krono_cli.domain.kronos_result import KronosForecastResult
+from trade_krono_cli.market_state import MarketStateResult
 
 
 def _mk_result(
@@ -429,7 +430,7 @@ class TestMainFlagWiring:
 
         with (
             patch.object(csa, "collect_source_sets", side_effect=fake_collect),
-            patch.object(csa, "build_intersection", return_value=cands),
+            patch("scripts.combined_stock_intersect.build_intersection", return_value=cands),
             patch.object(csa, "analyze_candidates", return_value=cands),
             patch.object(
                 csa,
@@ -448,6 +449,13 @@ class TestMainFlagWiring:
                 "scripts.a_stock_screen.screener.screen_a_stock_candidates",
                 return_value=(["600519"], {}),
             ),
+            patch.object(csa, "identify_market_state", return_value=MarketStateResult(
+                state=csa.MarketState.SIDEWAYS,
+                confidence=0.5,
+                score=0.0,
+                details={},
+                timestamp="2026-10-15T00:00:00",
+            )),
         ):
             argv = [
                 "--date",
@@ -463,6 +471,8 @@ class TestMainFlagWiring:
                     "argparse.ArgumentParser.parse_args",
                     return_value=argparse.Namespace(
                         date="2026-10-15",
+                        min_score=0.25,
+                        min_clusters=2,
                         min_sources=2,
                         sort_by="hits",
                         max_analyze=60,
@@ -491,7 +501,7 @@ class TestMainFlagWiring:
         cands = [StockCandidate(code="600519", hit_count=2)]
         with (
             patch.object(csa, "collect_source_sets", return_value={"whitelist": {"600519"}}),
-            patch.object(csa, "build_intersection", return_value=cands),
+            patch("scripts.combined_stock_intersect.build_intersection", return_value=cands),
             patch.object(csa, "analyze_candidates", return_value=cands),
             patch.object(
                 csa,
@@ -510,9 +520,18 @@ class TestMainFlagWiring:
                 "scripts.a_stock_screen.screener.screen_a_stock_candidates",
                 return_value=(["600519"], {}),
             ),
+            patch.object(csa, "identify_market_state", return_value=MarketStateResult(
+                state=csa.MarketState.SIDEWAYS,
+                confidence=0.5,
+                score=0.0,
+                details={},
+                timestamp="2026-10-15T00:00:00",
+            )),
         ):
             ns = argparse.Namespace(
                 date="2026-10-15",
+                min_score=0.25,
+                min_clusters=2,
                 min_sources=2,
                 sort_by="hits",
                 max_analyze=60,

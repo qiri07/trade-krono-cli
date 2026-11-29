@@ -1,24 +1,13 @@
 #!/usr/bin/env python3
-"""综合选股汇总结算：交集股票分析 + AI 核实 + 飞书推送（汇总 + 逐只）。
+"""综合选股汇总结算：多因子共振分析 + AI 核实 + 飞书推送（汇总 + 逐只）。
 
-对当日筛选流程中「多条选股线共有的股票」做交集汇总：
-  ① 白名单/巴菲特（合并为单一来源）  ② 三线共振(MACD)  ③ 多头排列  ④ 双均线金叉
-
-命中 ≥2 条选股线的股票即进入交集候选池，对每只候选：
-  - 标注命中的选股线来源
-  - 做基础技术分析（MA 排列 / 趋势 / 量能 / 综合分）
-  - 做基本面评估（PE/PB/估值分/估值结论）
-  - 按命中条数加权排序（共振越多越靠前）
-
-可选增强（推送前填充，写入每只卡片）：
-  - --kronos 1：批量跑 Kronos K 线预测（首次加载模型约 1-3 分钟）
-  - --backtest 1：逐只读取 research DB 历史信号做单股信号回测
-
-随后 AI 核实 + 飞书推送（汇总卡片 + 逐只卡片）。
+对当日筛选流程中「多条选股线共有的股票」做因子簇加权共振分析：
+  4 大因子簇：价值/质量、趋势动量、结构形态、资金筹码
+  每簇内取最强信号，跨簇加权共振 + 跨簇共振加成
 
 用法：
   uv run python scripts/combined_stock_analysis.py
-  uv run python scripts/combined_stock_analysis.py --date 2026-10-15 --min-sources 2
+  uv run python scripts/combined_stock_analysis.py --date 2026-10-15 --min-score 0.25
   uv run python scripts/combined_stock_analysis.py --push 0   # 跳过飞书推送
   uv run python scripts/combined_stock_analysis.py --per-stock-push 0  # 跳过逐只推送
   uv run python scripts/combined_stock_analysis.py --kronos 1 --backtest 1  # 卡片含预测+回测
@@ -30,6 +19,7 @@ import argparse
 import json
 import sys
 from pathlib import Path
+from typing import Any, cast
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -44,13 +34,20 @@ from scripts.combined_stock_cards import (
     _push_per_stock,
 )
 from scripts.combined_stock_collect import collect_source_sets
-from scripts.combined_stock_intersect import build_intersection
 from scripts.combined_stock_models import StockCandidate
 from scripts.daily_analysis import ai_verify
 from scripts.feishu_utils import push_feishu
 from trade_krono_cli.cli_commands.core import _load_env
 from trade_krono_cli.config import get_settings
+from trade_krono_cli.factor_clusters import (
+    build_resonance_result,
+    filter_by_resonance,
+    get_cluster_weights,
+    legacy_intersection_filter,
+)
+from trade_krono_cli.market_state import MarketState, identify_market_state
 from trade_krono_cli.research_db import get_research  # noqa: PLC0415
+from trade_krono_cli.risk_manager import SignalType, assess_signal_risk
 
 # ─────────────────────────────────────────────────────────────────────────────
 # 主流程
@@ -58,17 +55,7 @@ from trade_krono_cli.research_db import get_research  # noqa: PLC0415
 
 
 def _build_candidate_entry(c: StockCandidate) -> dict[str, object]:
-    """构造单只候选的 JSON 条目。
-
-    已做技术分析的候选包含完整 tech/fund/kronos/backtest 字段；
-    未做技术分析的候选（超出 max_analyze 范围）仅补 code/name/hit_count/sources。
-
-    Args:
-        c: 交集候选股票。
-
-    Returns:
-        可直接落盘的 dict 条目。
-    """
+    """构造单只候选的 JSON 条目（包含共振/风控/技术/基本面/回测）。"""
     entry: dict[str, object] = {
         "code": c.code,
         "hit_count": c.hit_count,
@@ -86,7 +73,6 @@ def _build_candidate_entry(c: StockCandidate) -> dict[str, object]:
             }
         )
     else:
-        # 未做技术分析：仅补名称，其余字段留空/默认
         entry["name"] = _get_stock_name_from_metadata(c.code) or ""
         entry["trend"] = ""
         entry["ma_signal"] = ""
@@ -100,6 +86,15 @@ def _build_candidate_entry(c: StockCandidate) -> dict[str, object]:
         entry["valuation_conclusion"] = ""
         entry["kronos"] = None
         entry["backtest"] = None
+
+    # 新增：共振与风控数据
+    if c.resonance_data:
+        entry["resonance"] = c.resonance_data
+    if c.risk_level:
+        entry["risk_level"] = c.risk_level
+    if c.risk_alerts:
+        entry["risk_alerts"] = c.risk_alerts
+
     return entry
 
 
@@ -141,30 +136,36 @@ def _write_intersection_json(
 
 
 def main() -> None:
-    """主流程：汇总交集 → 技术分析 → AI 核实 → 飞书推送。"""
-    parser = argparse.ArgumentParser(description="综合选股交集分析 + 飞书推送")
+    """主流程：多因子共振分析 → 技术分析 → 风控评估 → AI 核实 → 飞书推送。"""
+    parser = argparse.ArgumentParser(description="综合选股多因子共振分析 + 飞书推送")
     parser.add_argument(
         "--date",
         default=expected_trading_day(),
         help="分析日期 YYYY-MM-DD（默认最近交易日）",
     )
     parser.add_argument(
+        "--min-score",
+        type=float,
+        default=0.25,
+        help="最低共振综合分（0-1，默认 0.25）",
+    )
+    parser.add_argument(
+        "--min-clusters",
+        type=int,
+        default=2,
+        help="最少命中因子簇数（默认 2）",
+    )
+    parser.add_argument(
         "--min-sources",
         type=int,
         default=4,
-        help="最少命中几条选股线才进入交集池（默认 4）",
+        help="最少命中选股线数（传统交集模式，默认 4）",
     )
     parser.add_argument(
         "--a-stock-screen",
         type=int,
         default=1,
-        help="是否对交集候选做 A股 筛选硬过滤（1=是，0=否；默认 1，剔除 ST/北交所/ETF/停牌/低流动性/低价股）",
-    )
-    parser.add_argument(
-        "--sort-by",
-        choices=("hits", "score"),
-        default="hits",
-        help="结果排序：hits=按交集条数降序（默认），score=命中数*10+技术分",
+        help="是否对候选做 A股 筛选硬过滤（1=是，0=否；默认 1）",
     )
     parser.add_argument(
         "--max-analyze",
@@ -182,7 +183,7 @@ def main() -> None:
         "--per-stock-push",
         type=int,
         default=1,
-        help="是否逐只推送飞书（1=是，0=否；默认 1，推汇总卡片后逐只推送）",
+        help="是否逐只推送飞书（1=是，0=否；默认 1）",
     )
     parser.add_argument(
         "--per-stock-limit",
@@ -194,13 +195,13 @@ def main() -> None:
         "--kronos",
         type=int,
         default=0,
-        help="逐只推送前对候选跑 Kronos 预测（1=是，0=否，默认 0；首次加载模型约 1-3 分钟）",
+        help="对候选跑 Kronos 预测（1=是，0=否，默认 0）",
     )
     parser.add_argument(
         "--backtest",
         type=int,
         default=0,
-        help="逐只推送前对候选做该股历史信号回测（1=是，0=否，默认 0）",
+        help="对候选做历史信号回测（1=是，0=否，默认 0）",
     )
     parser.add_argument(
         "--backtest-days",
@@ -218,7 +219,7 @@ def main() -> None:
         "--strict",
         type=int,
         default=0,
-        help="严格模式：依赖选股线结果文件缺失/为空时直接失败（1=是，0=仅告警继续，默认 0）",
+        help="严格模式：依赖文件缺失时直接失败（1=是，0=仅告警，默认 0）",
     )
     args = parser.parse_args()
 
@@ -226,15 +227,27 @@ def main() -> None:
 
     logger.info("=" * 60)
     logger.info(
-        f"🔗 综合选股交集分析启动  日期={args.date}  min_sources={args.min_sources}"
+        f"🔗 综合选股多因子共振分析启动  日期={args.date}  min_score={args.min_score}  min_clusters={args.min_clusters}"
     )
     logger.info("=" * 60)
 
-    # ── Step 1: 汇总各选股线代码集合 ─────────────────────────────
+    # ── Step 1: 识别市场状态 ─────────────────────────────────────
+    market_state_result = identify_market_state()
+    market_state = market_state_result.state
+    logger.info(
+        f"📊 市场状态: {market_state.value} (置信度: {market_state_result.confidence:.2f}, 得分: {market_state_result.score:.2f})"
+    )
+    logger.info(f"   详情: {market_state_result.details}")
+
+    # ── Step 2: 汇总各选股线代码集合 ─────────────────────────────
     source_sets = collect_source_sets(args.date)
     logger.info(
         "各选股线命中数量：" + " ".join(f"{k}={len(v)}" for k, v in source_sets.items())
     )
+
+    # 显示当前市场状态下的因子簇权重
+    weights = get_cluster_weights(market_state.value)
+    logger.info("因子簇权重: " + " ".join(f"{k}={v:.0%}" for k, v in weights.items()))
 
     # ── Step 0.5: 前置校验（P2：确保依赖步骤的输出文件存在且非空）─────────
     # 仅检查 source_sets 中实际存在的来源键；若某来源集合为空，检查对应文件是否存在。
@@ -280,53 +293,134 @@ def main() -> None:
     else:
         logger.info("✅ 前置校验通过：所有依赖选股线输出文件存在且非空")
 
-    # ── Step 2: 交集候选池（≥N 条线）────────────────────────────
-    cands = build_intersection(source_sets, args.min_sources)
-    logger.info(
-        f"命中 ≥{args.min_sources} 条选股线的股票：{len(cands)} 只"
-        f"（按共振度排序，前 {min(len(cands), 20)} 只如下）"
-    )
-    for c in cands[:20]:
-        logger.info(f"  🔗 {c.code}  命中 {c.hit_count} 条: {'+'.join(c.sources)}")
+    # ── Step 3: 构建候选池（所有命中任意来源的股票）────────────────────
+    all_tickers = set()
+    for codes in source_sets.values():
+        all_tickers.update(codes)
 
-    # ── Step 2.5: A股筛选硬过滤（流动性/市值/停牌/股价/ST/北交所/ETF）──
+    candidates = []
+    for ticker in all_tickers:
+        hit_sources = [src for src, codes in source_sets.items() if ticker in codes]
+        if not hit_sources:
+            continue
+        candidates.append({
+            "code": ticker,
+            "hit_sources": hit_sources,
+        })
+
+    logger.info(f"命中任意选股线的股票：{len(candidates)} 只")
+
+    # ── Step 4: 多因子共振评分 + 风控评估 ──────────────────────────
+    logger.info("\n🔬 计算多因子共振评分...")
+    resonance_results: list[dict[str, Any]] = []
+    for c in cast("list[dict[str, Any]]", candidates):
+        # c is dict[str, Any] - mypy type ignore helps with inference
+        result = build_resonance_result(c["code"], c["hit_sources"], market_state.value)
+        c["resonance"] = result.to_dict()
+        c["final_score"] = result.final_score
+        c["hit_sources"] = result.hit_sources
+        c["hit_count"] = result.hit_count
+
+        # 风控评估
+        tech_score = 0.5  # 先给默认值，技术分析后更新
+        risk_level, risk_alerts = assess_signal_risk(
+            ticker=c["code"],
+            signal_type=SignalType.TREND_FOLLOWING,
+            technical_score=tech_score,
+            market_state=MarketState(market_state.value),
+        )
+        c["risk_level"] = risk_level.value
+        c["risk_alerts"] = [a.__dict__ for a in risk_alerts]
+
+        resonance_results.append(c)
+
+    # 共振过滤
+    filtered = filter_by_resonance(
+        resonance_results,
+        min_final_score=args.min_score,
+        min_active_clusters=args.min_clusters if hasattr(args, 'min_clusters') else 2,
+        market_state=market_state.value,
+    )  # type: ignore[assignment]
+
+    logger.info(
+        f"共振过滤：{len(resonance_results)} → {len(filtered)} 只 "
+        f"(min_score={args.min_score}, min_clusters={args.min_clusters if hasattr(args, 'min_clusters') else 2})"
+    )
+
+    # ── 兼容模式：传统交集计数过滤（最少命中选股线数）─────────────
+    if args.min_sources and args.min_sources > 0:
+        source_sets = collect_source_sets(args.date)
+        legacy_filtered = legacy_intersection_filter(source_sets, args.min_sources)
+        legacy_codes = {c["code"] for c in legacy_filtered}
+        filtered = [c for c in filtered if c["code"] in legacy_codes]
+        logger.info(
+            f"交集过滤（最少 {args.min_sources} 条线）：{len(filtered)} 只通过"
+        )
+
+    logger.info(
+        f"综合过滤：{len(resonance_results)} → {len(filtered)} 只 "
+        f"(min_score={args.min_score}, min_clusters={args.min_clusters if hasattr(args, 'min_clusters') else 2}, min_sources={args.min_sources})"
+    )
+
+    # ── Step 4.5: A股筛选硬过滤 ──────────────────────────────────
     if args.a_stock_screen:
-        logger.info("\n🧹 对交集候选做 A股 筛选硬过滤...")
+        logger.info("\n🧹 对共振候选做 A股 筛选硬过滤...")
         from scripts.a_stock_screen.screener import screen_a_stock_candidates
 
         meta = load_metadata_index()
-        cand_codes = [c.code for c in cands]
+        cand_codes: list[str] = [c["code"] for c in cast("list[dict[str, Any]]", filtered)]
         passed_codes, screen_details = screen_a_stock_candidates(
             cand_codes, args.date, metadata=meta
         )
         passed_set = set(passed_codes)
 
-        filtered_out = [c for c in cands if c.code not in passed_set]
-        cands = [c for c in cands if c.code in passed_set]
+        filtered_out: list[dict[str, Any]] = [c for c in cast("list[dict[str, Any]]", filtered) if c["code"] not in passed_set]
+        filtered = [c for c in cast("list[dict[str, Any]]", filtered) if c["code"] in passed_set]
 
         logger.info(
-            f"A股筛选：候选 {len(cand_codes)} 只，通过 {len(cands)} 只，"
+            f"A股筛选：候选 {len(cand_codes)} 只，通过 {len(filtered)} 只，"
             f"剔除 {len(filtered_out)} 只"
         )
         for c in filtered_out[:10]:
-            detail = screen_details.get(c.code)
+            detail = screen_details.get(c["code"])
             reasons = detail.fail_reasons if detail else []
-            cname = (meta.get(c.code) or {}).get("name", "")
+            cname = (meta.get(c["code"]) or {}).get("name", "")
             logger.info(
-                f"  ❌ 剔除 {c.code} ({cname}): {'; '.join(reasons)}"
+                f"  ❌ 剔除 {c['code']} ({cname}): {'; '.join(reasons)}"
             )
     else:
         logger.info("\n⏭️  已跳过 A股 筛选硬过滤（--a-stock-screen 0）")
 
-    # ── Step 3: 对候选做技术分析 ────────────────────────────────
-    logger.info(f"\n📈 对前 {args.max_analyze} 只候选做技术分析...")
-    analyzed = analyze_candidates(cands, args.date, args.max_analyze)
-    if args.sort_by == "hits":
-        # 交集条数优先（同条数再按技术分），满足「共振越多越靠前」
-        analyzed.sort(key=lambda c: (-c.hit_count, -c.rank_score))
-    else:
-        # score：命中数*10 + 技术分（此前该分支实际未排序，参数形同虚设）
-        analyzed.sort(key=lambda c: -(c.hit_count * 10 + c.rank_score))
+    # 转为 StockCandidate 对象
+    cands: list[StockCandidate] = []
+    for c in cast("list[dict[str, Any]]", filtered)[:args.max_analyze]:
+        sources = list(c.get("hit_sources", []))
+        cand = StockCandidate(code=c["code"], sources=sources, hit_count=len(sources))
+        cand.resonance_data = c.get("resonance")
+        cand.risk_level = c.get("risk_level")
+        cand.risk_alerts = c.get("risk_alerts")
+        cands.append(cand)
+
+    # ── Step 5: 对候选做技术分析 ─────────────────────────────────
+    logger.info(f"\n📈 对前 {len(cands)} 只候选做技术分析...")
+    analyzed_raw = analyze_candidates(cands, args.date, len(cands))
+    analyzed: list[StockCandidate] = cast("list[StockCandidate]", analyzed_raw)
+
+    # 更新技术面评分到共振结果
+    for c in analyzed:
+        tech_score = c.tech.score / 100.0 if c.tech else 0.5
+        # 重新评估风险
+        risk_level, risk_alerts = assess_signal_risk(
+            ticker=c.code,
+            signal_type=SignalType.TREND_FOLLOWING,
+            technical_score=tech_score,
+            market_state=MarketState(market_state.value),
+        )
+        c.risk_level = risk_level.value
+        c.risk_alerts = [a.__dict__ for a in risk_alerts]
+
+    # 按共振综合分排序
+    analyzed.sort(key=lambda c: -c.resonance_data.get("final_score", 0) if c.resonance_data else 0)
     logger.info(f"  有效技术分析结果：{len(analyzed)} 只")
 
     # ── Step 4: 汇总文件路径（在 Step 5.6 回测 attach 之后写出，确保 kronos/backtest 完整）──
@@ -369,41 +463,59 @@ def main() -> None:
         )
         attach_backtest(analyzed, args.date, args.backtest_days, args.backtest_horizon)
 
-    # ── Step 5.7: 写出汇总 JSON（含 kronos / backtest 字段）────
-    _write_intersection_json(cands, analyzed, source_sets, args, out_file)
+    # ── Step 6: 写出汇总 JSON（含共振/风控/kronos/backtest 字段）────
+    dc = args.date.replace("-", "")
+    out_file = Path(get_settings().results_dir) / f"combined_intersection_{dc}.json"
+    out_file.parent.mkdir(parents=True, exist_ok=True)
 
-    # ── Step 6: 飞书推送（汇总 + 逐只）───────────────────────────
+    all_cands = sorted(analyzed, key=lambda c: -c.resonance_data.get("final_score", 0) if c.resonance_data else 0)
+    out_payload = {
+        "date": args.date,
+        "market_state": market_state_result.to_dict(),
+        "min_score": args.min_score,
+        "min_clusters": args.min_clusters if hasattr(args, 'min_clusters') else 2,
+        "min_sources": args.min_sources,
+        "cluster_weights": dict(get_cluster_weights(market_state.value)),
+        "source_counts": {k: len(v) for k, v in source_sets.items()},
+        "candidates_total": len(analyzed),
+        "analyzed": [_build_candidate_entry(c) for c in all_cands],
+    }
+    out_file.write_text(
+        json.dumps(out_payload, ensure_ascii=False, indent=2),
+        encoding="utf-8",
+    )
+    logger.info(f"💾 结果已保存: {out_file} （{len(all_cands)} 只候选）")
+
+    # ── Step 7: 飞书推送（汇总 + 逐只）───────────────────────────
     if args.push:
-        # 6a. 汇总卡片推送（cands 是全量 89 只，analyzed 只有前 60 只做了技术分析）
+        # 7a. 汇总卡片推送
         card = _build_combined_card(
-            cands,
+            list(analyzed),  # 传入 analyzed 列表
             args.date,
             source_sets,
-            total=len(cands),
-            min_sources=args.min_sources,
+            total=len(analyzed),
+            min_sources=args.min_sources if hasattr(args, 'min_sources') else 4,
             analyzed_map={c.code: c for c in analyzed},
         )
         if ai_summary:
-            card += f"\n\n---\n🤖 **AI 核实（多线共振视角）**\n{ai_summary}"
-        ok = push_feishu("text", content=card, title=f"🔗 {args.date} 多线共振综合选股")
-        logger.info(
-            f"{'✅' if ok else '❌'} 飞书汇总推送{'成功' if ok else '失败'}"
-        )
+            card += f"\n\n---\n🤖 **AI 核实（多因子共振视角）**\n{ai_summary}"
+        ok = push_feishu("text", content=card, title=f"🔗 {args.date} 多因子共振综合选股")
+        logger.info(f"{'✅' if ok else '❌'} 飞书汇总推送{'成功' if ok else '失败'}")
 
-        # 6b. 逐只推送
+        # 7b. 逐只推送
         if args.per_stock_push and analyzed:
             _push_per_stock(analyzed, args.date, limit=args.per_stock_limit)
     else:
         logger.info("已跳过飞书推送（--push 0）")
 
-    # ── Step 7: 写入研究数据库（jobs + signals 表），供回测等后续步骤读取 ──
+    # ── Step 8: 写入研究数据库 ───────────────────────────────────
     try:
         research = get_research()
         job_id = research.create_job(
             date=args.date,
             tickers=[c.code for c in analyzed],
             settings=None,
-            notes=f"combined_stock_analysis min_sources={args.min_sources}, analyzed={len(analyzed)}",
+            notes=f"combined_stock_analysis resonance min_score={args.min_score} min_clusters={args.min_clusters if hasattr(args, 'min_clusters') else 2} analyzed={len(analyzed)}",
         )
         research.insert_signals(
             job_id=job_id,
@@ -411,7 +523,7 @@ def main() -> None:
                 {
                     "ticker": c.code,
                     "rank": idx + 1,
-                    "composite_score": c.hit_count,
+                    "composite_score": c.resonance_data.get("final_score", 0) * 100 if c.resonance_data else 0,
                     "ranking_score": c.tech.score if c.tech else 0,
                     "ta_signal": c.tech.ma_signal if c.tech else None,
                     "ta_confidence": c.tech.score if c.tech else None,
@@ -430,8 +542,10 @@ def main() -> None:
                     "signal_assessment_json": json.dumps(
                         {
                             "command_score": c.tech.score if c.tech else 0,
-                            "sources": c.sources,
-                            "hit_count": c.hit_count,
+                            "sources": list(c.sources),
+                            "hit_count": c.resonance_data.get("hit_count", 0) if c.resonance_data else 0,
+                            "final_score": c.resonance_data.get("final_score", 0) if c.resonance_data else 0,
+                            "risk_level": c.risk_level,
                         },
                         ensure_ascii=False,
                     ),
@@ -441,15 +555,13 @@ def main() -> None:
                 for idx, c in enumerate(analyzed)
             ],
         )
-        logger.info(
-            f"📊 已写入 research_db：job_id={job_id}，{len(analyzed)} 条信号"
-        )
+        logger.info(f"📊 已写入 research_db：job_id={job_id}，{len(analyzed)} 条信号")
     except Exception as e:
         logger.warning(f"写入 research_db 失败（不影响结果输出）：{e}")
 
     logger.info("=" * 60)
     logger.info(
-        f"综合选股交集分析完成：交集 {len(cands)} 只，技术分析 {len(analyzed)} 只"
+        f"综合选股多因子共振分析完成：候选 {len(analyzed)} 只"
         f"{'（仅汇总卡片）' if args.push else ''}"
     )
     logger.info("=" * 60)

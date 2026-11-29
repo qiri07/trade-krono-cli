@@ -301,6 +301,11 @@ class StockCandidate:
     kronos: KronosForecastResult | None = None
     backtest: BacktestView | None = None
 
+    # 新增：共振分析与风控数据
+    resonance_data: dict | None = None
+    risk_level: str | None = None
+    risk_alerts: list | None = None
+
     @property
     def tech(self) -> TechView:
         """分析结果的技术边界视图（无数据时为默认 TechView）。"""
@@ -320,3 +325,10 @@ class StockCandidate:
     def rank_score(self) -> int:
         """共振加权排序分：命中条数 * 10 + 技术分。"""
         return self.hit_count * 10 + int(self.tech.score)
+
+    @property
+    def resonance_score(self) -> float:
+        """共振综合分（来自 factor_clusters）。"""
+        if self.resonance_data:
+            return self.resonance_data.get("final_score", 0.0)
+        return 0.0

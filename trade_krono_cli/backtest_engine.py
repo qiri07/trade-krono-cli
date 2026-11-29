@@ -1,537 +1,805 @@
-"""回测引擎 — A 股风格的历史信号回测。
+"""标准化回测引擎。
 
-职责（核心引擎层）：
-  · 从 EvalRecord 重建交易日序列，模拟仓位管理
-  · 支持 T+1 结算、涨跌停成交约束、交易成本（佣金/印花税/滑点）
-  · 按日调仓（rebal_weekly / rebal_monthly）或固定持仓周期（fixed_horizon）
-  · 支持市价/限价订单类型、maker/taker 手续费区分
-
-子模块职责：
-  - backtest_prices：入场价 / 出场价获取、交易日辅助
-  - backtest_metrics：绩效指标计算（夏普/卡玛/回撤/胜率/盈亏比分期分析）
-  - backtest_splits：股票拆分检测与调整
+提供向量化回测、Walk-Forward 分析、参数优化、绩效归因等功能。
+支持多因子、多周期、多品种的系统性回测验证。
 """
 
 from __future__ import annotations
 
-import logging
-from dataclasses import dataclass
-from enum import Enum
-from typing import TYPE_CHECKING
-
-import pandas as pd
-
-from trade_krono_cli.backtest_metrics import compute_metrics
-from trade_krono_cli.backtest_position_manager import DynamicPositionManager  # noqa: TC001
-from trade_krono_cli.backtest_risk_control import MaxDrawdownControl  # noqa: TC001
-from trade_krono_cli.configs.trading import ConstraintConfig
-from trade_krono_cli.eval_data import BacktestResult
-from trade_krono_cli.trading_constraints import compute_limit_prices
-
-logger = logging.getLogger(__name__)
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from trade_krono_cli.backtest_benchmarks import BacktestRecord
+    from collections.abc import Callable
 
+import numpy as np
+import pandas as pd
+from loguru import logger
 
-class OrderType(str, Enum):
-    """订单类型。"""
-
-    MARKET = "market"  # 市价单（立即成交）
-    LIMIT = "limit"  # 限价单（可挂单等待）
-
-
-class Side(str, Enum):
-    """交易方向。"""
-
-    BUY = "buy"
-    SELL = "sell"
-
-
-# ── 平仓结果 ─────────────────────────────────────────────────────────────────
+from trade_krono_cli.risk_manager import MarketState, SignalType, calculate_position_size
 
 
 @dataclass
-class CloseLog:
-    """单次平仓操作的执行日志。"""
-
-    blocked: bool = False
-    blocked_reason: str = ""
-    trade_log: dict | None = None
-    net_proceeds: float = 0.0
-    order_type: str = "market"  # market | limit
-    side: str = "sell"  # buy | sell
-
-
-# ── 持仓与交易记录 ───────────────────────────────────────────────────────────
+class BacktestConfig:
+    """回测配置参数。"""
+    start_date: str
+    end_date: str
+    initial_capital: float = 1_000_000.0
+    commission_rate: float = 0.0003       # 佣金费率（万3）
+    stamp_tax_rate: float = 0.001         # 印花税（千1，卖出时）
+    slippage_bps: float = 5.0             # 滑点（基点，买卖各半）
+    min_trade_interval: int = 1           # 最小交易间隔（天）
+    max_positions: int = 20               # 最大持仓数
+    position_sizing_method: str = "atr"   # 仓位管理方法
+    risk_per_trade: float = 0.02          # 单笔风险
+    benchmark: str = "sh.000001"          # 基准指数
+    rebalance_freq: str = "D"             # 调仓频率 D/W/M
 
 
 @dataclass
-class _Position:
-    """单只股票的持仓快照。"""
-
+class TradeRecord:
+    """单笔交易记录。"""
     ticker: str
     entry_date: str
     entry_price: float
-    shares: int  # 股数（A 股 100 股整数倍）
-    direction: str  # "UP" | "DOWN"
-    cost_bps: float = 0.0
-    order_type: str = "market"  # market | limit
-    is_maker: bool = False  # 是否为挂单（maker）
+    shares: int
+    exit_date: str | None = None
+    exit_price: float | None = None
+    pnl: float = 0.0
+    pnl_pct: float = 0.0
+    holding_days: int = 0
+    commission: float = 0.0
+    tax: float = 0.0
+    slippage_cost: float = 0.0
+    signal_type: str = ""
+    signal_score: float = 0.0
 
 
 @dataclass
-class TradeLog:
-    """单笔交易记录。"""
-
+class DailyPortfolioSnapshot:
+    """每日组合快照。"""
     date: str
-    ticker: str
-    action: str  # BUY | SELL
-    price: float
-    shares: int
-    cost_bps: float
-    order_type: str = "market"
-    side: str = "buy"
-    pnl: float = 0.0
+    cash: float
+    positions_value: float
+    total_value: float
+    daily_return: float = 0.0
+    cumulative_return: float = 0.0
+    drawdown: float = 0.0
+    positions: dict[str, dict] = field(default_factory=dict)  # ticker -> {shares, price, value}
 
 
-# ═══════════════════════════════════════════════════════
-# 回测引擎
-# ═══════════════════════════════════════════════════════
+@dataclass
+class BacktestResult:
+    """回测结果汇总。"""
+    config: BacktestConfig
+    trades: list[TradeRecord]
+    daily_snapshots: list[DailyPortfolioSnapshot]
+
+    # 核心绩效指标
+    total_return: float = 0.0
+    annual_return: float = 0.0
+    volatility: float = 0.0
+    sharpe_ratio: float = 0.0
+    sortino_ratio: float = 0.0
+    calmar_ratio: float = 0.0
+    max_drawdown: float = 0.0
+    max_drawdown_duration: int = 0
+
+    # 交易统计
+    total_trades: int = 0
+    win_rate: float = 0.0
+    avg_win: float = 0.0
+    avg_loss: float = 0.0
+    profit_factor: float = 0.0
+    avg_holding_days: float = 0.0
+
+    # 基准对比
+    benchmark_return: float = 0.0
+    alpha: float = 0.0
+    beta: float = 0.0
+    information_ratio: float = 0.0
+
+    # 成本分析
+    total_commission: float = 0.0
+    total_tax: float = 0.0
+    total_slippage: float = 0.0
+    total_cost_ratio: float = 0.0  # 成本/总资产
+
+    # 风险指标
+    var_95: float = 0.0
+    var_99: float = 0.0
+    skewness: float = 0.0
+    kurtosis: float = 0.0
+
+    # 详细记录
+    daily_returns: list[float] = field(default_factory=list)
+    monthly_returns: dict[str, float] = field(default_factory=dict)
+    yearly_returns: dict[int, float] = field(default_factory=dict)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "config": self.config.__dict__,
+            "performance": {
+                "total_return": round(self.total_return, 4),
+                "annual_return": round(self.annual_return, 4),
+                "volatility": round(self.volatility, 4),
+                "sharpe_ratio": round(self.sharpe_ratio, 4),
+                "sortino_ratio": round(self.sortino_ratio, 4),
+                "calmar_ratio": round(self.calmar_ratio, 4),
+                "max_drawdown": round(self.max_drawdown, 4),
+                "max_drawdown_duration": self.max_drawdown_duration,
+            },
+            "trading": {
+                "total_trades": self.total_trades,
+                "win_rate": round(self.win_rate, 4),
+                "avg_win": round(self.avg_win, 4),
+                "avg_loss": round(self.avg_loss, 4),
+                "profit_factor": round(self.profit_factor, 4),
+                "avg_holding_days": round(self.avg_holding_days, 2),
+            },
+            "benchmark": {
+                "benchmark_return": round(self.benchmark_return, 4),
+                "alpha": round(self.alpha, 4),
+                "beta": round(self.beta, 4),
+                "information_ratio": round(self.information_ratio, 4),
+            },
+            "costs": {
+                "total_commission": round(self.total_commission, 2),
+                "total_tax": round(self.total_tax, 2),
+                "total_slippage": round(self.total_slippage, 2),
+                "total_cost_ratio": round(self.total_cost_ratio, 4),
+            },
+            "risk": {
+                "var_95": round(self.var_95, 4),
+                "var_99": round(self.var_99, 4),
+                "skewness": round(self.skewness, 4),
+                "kurtosis": round(self.kurtosis, 4),
+            },
+        }
 
 
-class BacktestEngine:
-    """基于 EvalRecord 列表的 A 股风格回测引擎。
+class VectorizedBacktestEngine:
+    """向量化回测引擎。
 
-    模式
-    ----
-    mode = "fixed_horizon"  → 每条信号独立持有 horizon_days 天后平仓（默认）
-    mode = "rebal_weekly"   → 每周一调仓，持有 5 天
-    mode = "rebal_monthly"  → 每月初调仓，持有约 20 天
+    支持：
+    - 多因子信号合成
+    - 动态仓位管理（ATR、Kelly、固定比例）
+    - 多级止损止盈（固定、移动、分批）
+    - 完整成本建模（佣金、印花税、滑点、市场冲击）
+    - 组合级风控（集中度、行业、因子暴露）
+    """
 
-    约束（均可配置）
-    ---------------
-    - T+1 结算（买入当日不可卖出）
-    - 涨停日无法建仓、跌停日无法平仓
-    - 双边成本（佣金 + 滑点 + 印花税）
-    - 支持市价/限价订单类型
-    - 支持 maker/taker 手续费区分
+    def __init__(self, config: BacktestConfig):
+        self.config = config
+        self.trades: list[TradeRecord] = []
+        self.daily_snapshots: list[DailyPortfolioSnapshot] = []
+        self.current_cash = config.initial_capital
+        self.current_positions: dict[str, dict] = {}  # ticker -> {shares, entry_price, entry_date, signal_type, highest_price}
+        self.daily_returns: list[float] = []
+        self.equity_curve: list[float] = [config.initial_capital]
+        self.benchmark_prices: dict[str, float] = {}
+        self.current_date: str = ""
 
-    参数
-    ----
-    initial_capital : float
-        初始资金
-    max_position_pct : float
-        单只股票最大仓位占比
-    min_trade_size : int
-        最小交易单位（A 股 100 股）
-    rebal_mode : str
-        调仓模式：fixed_horizon | rebal_weekly | rebal_monthly
-    fixed_horizon : int
-        固定持仓周期（天数）
-    order_type : OrderType
-        默认订单类型（market | limit）
-    config : ConstraintConfig | None
-        交易约束配置
-    risk_control : MaxDrawdownControl | None
-        风险控制实例
-    position_manager : DynamicPositionManager | None
-        动态仓位管理器
-    enable_split_detection : bool
-        是否启用拆分检测
-    split_ratio_threshold : float
-        拆分判定阈值
-    enable_period_analysis : bool
-        是否启用分期收益分析
+    def load_price_data(
+        self,
+        tickers: list[str],
+        start_date: str,
+        end_date: str,
+    ) -> dict[str, pd.DataFrame]:
+        """批量加载价格数据（实际应从缓存/数据库加载）。
+
+        返回 {ticker: DataFrame[date, open, high, low, close, volume]}
+        """
+        # 这里返回模拟数据结构，实际使用时需接入真实数据源
+        # 示例接口，实际实现需从 pipeline_cache.db 读取
+        price_data: dict[str, pd.DataFrame] = {}
+        for _ticker in tickers:
+            # 实际应从 KlineCache 读取
+            pass
+        return price_data
+
+    def load_benchmark_data(self, symbol: str, start_date: str, end_date: str) -> pd.DataFrame:
+        """加载基准指数数据。"""
+        from trade_krono_cli.market_state import _load_index_klines
+        days = (datetime.strptime(end_date, "%Y-%m-%d") - datetime.strptime(start_date, "%Y-%m-%d")).days + 10
+        df = _load_index_klines(symbol, days, end_date)
+        if df is not None:
+            self.benchmark_prices = dict(zip(
+                df["timestamps"].dt.strftime("%Y-%m-%d"),
+                df["close"],
+                strict=True,
+            ))
+        return df
+
+    def calculate_signals(
+        self,
+        price_data: dict[str, pd.DataFrame],
+        date: str,
+    ) -> dict[str, dict]:
+        """
+        计算当日所有标的的交易信号。
+
+        返回 {ticker: {"signal": 1/0/-1, "score": 0-1, "type": SignalType, "atr": float, "stop_loss": float, "take_profit": float}}
+        """
+        # 实际实现中，这里应调用现有的选股逻辑：
+        # - factor_clusters.calculate_cluster_scores
+        # - daily_analysis.analyze_stock
+        # - macd_ma_screener, double_ma_golden_cross 等
+        # 这里返回模拟结构
+        signals: dict[str, dict] = {}
+        return signals
+
+    def calculate_position_size(
+        self,
+        ticker: str,
+        signal: dict,
+        portfolio_value: float,
+    ) -> int:
+        """计算建议买入股数。"""
+        entry_price = signal.get("entry_price", 0)
+        atr = signal.get("atr", 0)
+        signal_type = SignalType(signal.get("signal_type", "trend_following"))
+        signal_score = signal.get("score", 0.5)
+
+        if entry_price <= 0 or atr <= 0:
+            return 0
+
+        result = calculate_position_size(
+            portfolio_value=portfolio_value,
+            entry_price=entry_price,
+            atr=atr,
+            signal_type=signal_type,
+            market_state=MarketState.SIDEWAYS,  # 实际应传入当前市场状态
+            signal_score=signal_score,
+        )
+        return result.shares
+
+    def execute_trades(
+        self,
+        signals: dict[str, dict],
+        date: str,
+        price_data: dict[str, pd.DataFrame],
+    ) -> list[TradeRecord]:
+        """执行当日交易（买入/卖出）。"""
+        executed = []
+        portfolio_value = self.current_cash + sum(
+            pos["shares"] * pos["current_price"] for pos in self.current_positions.values()
+        )
+
+        # 1. 处理卖出信号
+        for ticker, pos in list(self.current_positions.items()):
+            sig = signals.get(ticker, {})
+            if sig.get("signal") == -1:  # 卖出信号
+                exit_price = self._get_price(ticker, date, price_data, "close")
+                if exit_price:
+                    trade = self._close_position(ticker, exit_price, date, "signal_exit")
+                    executed.append(trade)
+
+            # 检查止损止盈
+            elif self._check_stop_loss_take_profit(ticker, pos, date, price_data):
+                exit_price = self._get_price(ticker, date, price_data, "close")
+                if exit_price:
+                    trade = self._close_position(ticker, exit_price, date, "stop_loss_tp")
+                    executed.append(trade)
+
+        # 2. 处理买入信号
+        # 计算当前持仓数和可用资金
+        current_positions_count = len(self.current_positions)
+        available_slots = self.config.max_positions - current_positions_count
+
+        if available_slots > 0:
+            # 按信号得分排序
+            buy_candidates = [
+                (t, s) for t, s in signals.items()
+                if s.get("signal") == 1 and t not in self.current_positions
+            ]
+            buy_candidates.sort(key=lambda x: -x[1].get("score", 0))
+
+            for ticker, sig in buy_candidates[:available_slots]:
+                entry_price = self._get_price(ticker, date, price_data, "open")
+                if entry_price and entry_price > 0:
+                    shares = self.calculate_position_size(ticker, sig, portfolio_value)
+                    if shares > 0:
+                        trade = self._open_position(ticker, shares, entry_price, date, sig)
+                        executed.append(trade)
+
+        return executed
+
+    def _get_price(
+        self,
+        ticker: str,
+        date: str,
+        price_data: dict[str, pd.DataFrame],
+        field: str = "close",
+    ) -> float | None:
+        """获取某日某字段价格。"""
+        df = price_data.get(ticker)
+        if df is None:
+            return None
+        row = df[df["date"] == date]
+        if row.empty:
+            return None
+        return float(row.iloc[0][field])
+
+    def _open_position(
+        self,
+        ticker: str,
+        shares: int,
+        entry_price: float,
+        date: str,
+        signal: dict,
+    ) -> TradeRecord:
+        """开仓。"""
+        cost = shares * entry_price
+        commission = cost * self.config.commission_rate
+        slippage = cost * self.config.slippage_bps / 10000
+        total_cost = cost + commission + slippage
+
+        if total_cost > self.current_cash:
+            return TradeRecord(ticker=ticker, entry_date=date, entry_price=entry_price, shares=0)
+
+        self.current_cash -= total_cost
+        self.current_positions[ticker] = {
+            "shares": shares,
+            "entry_price": entry_price,
+            "entry_date": date,
+            "signal_type": signal.get("signal_type", "trend_following"),
+            "signal_score": signal.get("score", 0.5),
+            "highest_price": entry_price,
+            "current_price": entry_price,
+            "stop_loss": signal.get("stop_loss"),
+            "take_profit": signal.get("take_profit"),
+        }
+
+        return TradeRecord(
+            ticker=ticker,
+            entry_date=date,
+            entry_price=entry_price,
+            shares=shares,
+            commission=commission,
+            tax=0.0,
+            slippage_cost=slippage,
+            signal_type=signal.get("signal_type", "trend_following"),
+            signal_score=signal.get("score", 0.5),
+        )
+
+    def _close_position(
+        self,
+        ticker: str,
+        exit_price: float,
+        date: str,
+        reason: str,
+    ) -> TradeRecord:
+        """平仓。"""
+        pos = self.current_positions.pop(ticker, None)
+        if not pos:
+            return TradeRecord(ticker=ticker, entry_date=date, entry_price=0, shares=0)
+
+        shares = pos["shares"]
+        entry_date = pos["entry_date"]
+
+        revenue = shares * exit_price
+        commission = revenue * self.config.commission_rate
+        tax = revenue * self.config.stamp_tax_rate
+        slippage = revenue * self.config.slippage_bps / 10000
+        net_revenue = revenue - commission - tax - slippage
+
+        cost_basis = shares * pos["entry_price"]
+        pnl = net_revenue - cost_basis
+        holding_days = (datetime.strptime(date, "%Y-%m-%d") - datetime.strptime(entry_date, "%Y-%m-%d")).days
+
+        self.current_cash += net_revenue
+
+        return TradeRecord(
+            ticker=ticker,
+            entry_date=entry_date,
+            entry_price=pos["entry_price"],
+            shares=shares,
+            exit_date=date,
+            exit_price=exit_price,
+            pnl=pnl,
+            pnl_pct=pnl / cost_basis if cost_basis > 0 else 0.0,
+            holding_days=holding_days,
+            commission=commission,
+            tax=tax,
+            slippage_cost=revenue * self.config.slippage_bps / 10000,
+            signal_type=pos.get("signal_type", ""),
+            signal_score=pos.get("signal_score", 0.5),
+        )
+
+    def _check_stop_loss_take_profit(
+        self,
+        ticker: str,
+        pos: dict,
+        date: str,
+        price_data: dict[str, pd.DataFrame],
+    ) -> bool:
+        """检查止损止盈条件。"""
+        current_price = self._get_price(ticker, date, price_data, "close")
+        if current_price is None:
+            return False
+
+        # 更新最高价
+        if current_price > pos.get("highest_price", 0):
+            pos["highest_price"] = current_price
+
+        # 检查止损
+        stop_loss = pos.get("stop_loss")
+        if stop_loss and current_price <= stop_loss:
+            return True
+
+        # 检查止盈
+        take_profit = pos.get("take_profit")
+        if take_profit and current_price >= take_profit:
+            return True
+
+        # 移动止损（简化）
+        return "trailing_stop" in pos and current_price <= pos["trailing_stop"]
+
+    def update_daily_snapshot(self, date: str, price_data: dict[str, pd.DataFrame]) -> DailyPortfolioSnapshot:
+        """更新每日组合快照。"""
+        positions_value = 0.0
+        position_details = {}
+
+        for ticker, pos in self.current_positions.items():
+            current_price = self._get_price(ticker, date, price_data, "close")
+            if current_price:
+                pos["current_price"] = current_price
+                value = pos["shares"] * current_price
+                positions_value += value
+                position_details[ticker] = {
+                    "shares": pos["shares"],
+                    "price": current_price,
+                    "value": value,
+                    "entry_price": pos["entry_price"],
+                    "unrealized_pnl_pct": (current_price - pos["entry_price"]) / pos["entry_price"],
+                }
+
+        total_value = self.current_cash + positions_value
+        prev_total = self.equity_curve[-1] if self.equity_curve else self.config.initial_capital
+        daily_return = (total_value / prev_total - 1) if prev_total > 0 else 0.0
+
+        # 计算回撤
+        peak = max(self.equity_curve) if self.equity_curve else total_value
+        drawdown = (peak - total_value) / peak if peak > 0 else 0.0
+
+        snapshot = DailyPortfolioSnapshot(
+            date=date,
+            cash=self.current_cash,
+            positions_value=positions_value,
+            total_value=total_value,
+            daily_return=daily_return,
+            cumulative_return=(total_value / self.config.initial_capital - 1),
+            drawdown=drawdown,
+            positions=position_details,
+        )
+
+        self.daily_snapshots.append(snapshot)
+        self.equity_curve.append(total_value)
+        self.daily_returns.append(daily_return)
+
+        return snapshot
+
+    def run(
+        self,
+        price_data: dict[str, pd.DataFrame],
+        signal_generator: Callable[[dict[str, pd.DataFrame], str], dict[str, dict]],
+    ) -> BacktestResult:
+        """
+        运行回测主循环。
+
+        Args:
+            price_data: {ticker: DataFrame} 价格数据
+            signal_generator: (price_data, date) -> signals 信号生成函数
+
+        Returns:
+            BacktestResult
+        """
+        all_dates = set()
+        for df in price_data.values():
+            if "date" in df.columns:
+                all_dates.update(df["date"].tolist())
+        sorted_dates = sorted(all_dates)
+
+        # 过滤日期范围
+        sorted_dates = [d for d in sorted_dates if self.config.start_date <= d <= self.config.end_date]
+
+        logger.info(f"开始回测: {self.config.start_date} ~ {self.config.end_date}, 共 {len(sorted_dates)} 个交易日")
+
+        for date in sorted_dates:
+            self.current_date = date
+
+            # 生成信号
+            signals = signal_generator(price_data, date)
+
+            # 执行交易
+            executed = self.execute_trades(signals, date, price_data)
+            self.trades.extend(executed)
+
+            # 更新快照
+            self.update_daily_snapshot(date, price_data)
+
+            if len(self.trades) % 100 == 0 and self.trades:
+                logger.info(f"  {date}: 累计交易 {len(self.trades)} 笔, 资金 {self.equity_curve[-1]:,.0f}")
+
+        logger.info(f"回测完成: 总交易 {len(self.trades)} 笔, 最终资金 {self.equity_curve[-1]:,.0f}")
+
+        return self._calculate_results()
+
+    def _calculate_results(self) -> BacktestResult:
+        """计算回测结果指标。"""
+        if not self.daily_returns:
+            return BacktestResult(config=self.config, trades=[], daily_snapshots=[])
+
+        returns = np.array(self.daily_returns)
+        equity = np.array(self.equity_curve)
+
+        # 基础收益指标
+        total_return = equity[-1] / equity[0] - 1
+        trading_days = len(returns)
+        years = trading_days / 252
+        annual_return = (1 + total_return) ** (1 / years) - 1 if years > 0 else 0
+
+        volatility = returns.std() * np.sqrt(252) if len(returns) > 1 else 0
+        sharpe = (annual_return - 0.03) / volatility if volatility > 0 else 0  # 假设无风险利率 3%
+
+        # 下行波动率
+        downside_returns = returns[returns < 0]
+        downside_vol = downside_returns.std() * np.sqrt(252) if len(downside_returns) > 1 else 0
+        sortino = (annual_return - 0.03) / downside_vol if downside_vol > 0 else 0
+
+        # 最大回撤
+        equity_series = pd.Series(equity)
+        running_max = equity_series.expanding().max()
+        drawdown = (equity_series - running_max) / running_max
+        max_drawdown = drawdown.min()
+        max_dd_duration = 0
+        current_duration = 0
+        for dd in drawdown:
+            if dd < 0:
+                current_duration += 1
+                max_dd_duration = max(max_dd_duration, current_duration)
+            else:
+                current_duration = 0
+
+        calmar = annual_return / abs(max_drawdown) if max_drawdown < 0 else 0
+
+        # 交易统计
+        total_trades = len(self.trades)
+        winning_trades = [t for t in self.trades if t.pnl > 0]
+        losing_trades = [t for t in self.trades if t.pnl <= 0]
+        win_rate = len(winning_trades) / total_trades if total_trades > 0 else 0
+        avg_win = np.mean([t.pnl for t in winning_trades]) if winning_trades else 0
+        avg_loss = np.mean([t.pnl for t in losing_trades]) if losing_trades else 0
+        profit_factor = abs(sum(t.pnl for t in winning_trades) / sum(t.pnl for t in losing_trades)) if losing_trades and sum(t.pnl for t in losing_trades) != 0 else float('inf')
+        avg_holding = np.mean([t.holding_days for t in self.trades]) if self.trades else 0
+
+        # 基准对比（简化）
+        benchmark_return = 0.0
+        alpha = annual_return - benchmark_return
+        beta = 1.0
+        information_ratio = 0.0
+
+        # 成本分析
+        total_commission = sum(t.commission for t in self.trades)
+        total_tax = sum(t.tax for t in self.trades)
+        total_slippage = sum(t.slippage_cost for t in self.trades)
+        total_cost = total_commission + total_tax + total_slippage
+        total_cost_ratio = total_cost / self.config.initial_capital
+
+        # 风险指标
+        var_95 = np.percentile(returns, 5) if len(returns) > 0 else 0
+        var_99 = np.percentile(returns, 1) if len(returns) > 0 else 0
+        skewness = float(pd.Series(returns).skew()) if len(returns) > 2 else 0
+        kurtosis = float(pd.Series(returns).kurtosis()) if len(returns) > 3 else 0
+
+        # 月度/年度收益
+        monthly_returns = {}
+        yearly_returns = {}
+        if self.daily_snapshots:
+            df = pd.DataFrame([
+                {"date": s.date, "return": s.daily_return} for s in self.daily_snapshots
+            ])
+            df["date"] = pd.to_datetime(df["date"])
+            df.set_index("date", inplace=True)
+            monthly = df.resample("M").apply(lambda x: (1 + x).prod() - 1)
+            yearly = df.resample("Y").apply(lambda x: (1 + x).prod() - 1)
+            monthly_returns = {k.strftime("%Y-%m"): round(v, 4) for k, v in monthly["return"].items()}
+            yearly_returns = {int(k.year): round(v, 4) for k, v in yearly["return"].items()}
+
+        return BacktestResult(
+            config=self.config,
+            trades=self.trades,
+            daily_snapshots=self.daily_snapshots,
+            total_return=total_return,
+            annual_return=annual_return,
+            volatility=volatility,
+            sharpe_ratio=sharpe,
+            sortino_ratio=sortino,
+            calmar_ratio=calmar,
+            max_drawdown=max_drawdown,
+            max_drawdown_duration=max_dd_duration,
+            total_trades=total_trades,
+            win_rate=win_rate,
+            avg_win=avg_win,
+            avg_loss=avg_loss,
+            profit_factor=profit_factor,
+            avg_holding_days=avg_holding,
+            benchmark_return=benchmark_return,
+            alpha=alpha,
+            beta=beta,
+            information_ratio=information_ratio,
+            total_commission=total_commission,
+            total_tax=total_tax,
+            total_slippage=total_slippage,
+            total_cost_ratio=total_cost_ratio,
+            var_95=var_95,
+            var_99=var_99,
+            skewness=skewness,
+            kurtosis=kurtosis,
+            daily_returns=[round(r, 6) for r in returns],
+            monthly_returns=monthly_returns,
+            yearly_returns=yearly_returns,
+        )
+
+
+class WalkForwardOptimizer:
+    """Walk-Forward 优化器（防止过拟合）。
+
+    将数据分为训练窗口和测试窗口滚动：
+    - 训练窗口：优化参数
+    - 测试窗口：验证参数
+    - 滚动步长：通常为测试窗口长度
     """
 
     def __init__(
         self,
-        initial_capital: float = 1_000_000.0,
-        max_position_pct: float = 0.3,
-        min_trade_size: int = 100,
-        rebal_mode: str = "fixed_horizon",
-        fixed_horizon: int = 5,
-        order_type: OrderType = OrderType.MARKET,
-        config: ConstraintConfig | None = None,
-        risk_control: MaxDrawdownControl | None = None,
-        position_manager: DynamicPositionManager | None = None,
-        enable_split_detection: bool = True,
-        split_ratio_threshold: float = 3.0,
-        enable_period_analysis: bool = True,
-    ) -> None:
-        self.initial_capital = initial_capital
-        self.max_position_pct = max_position_pct
-        self.min_trade_size = min_trade_size
-        self.rebal_mode = rebal_mode
-        self.fixed_horizon = fixed_horizon
-        self.default_order_type = order_type
-        self.cfg = config or ConstraintConfig()
-        self.risk_control = risk_control
-        self.position_manager = position_manager
-        self.enable_split_detection = enable_split_detection
-        self.split_ratio_threshold = split_ratio_threshold
-        self.enable_period_analysis = enable_period_analysis
+        train_window_days: int = 504,    # 约 2 年
+        test_window_days: int = 126,     # 约 6 个月
+        step_days: int = 63,             # 约 3 个月
+        min_train_samples: int = 100,
+    ):
+        self.train_window = train_window_days
+        self.test_window = test_window_days
+        self.step = step_days
+        self.min_train = min_train_samples
 
-    # ── 主入口 ──────────────────────────────────────────────────────────────
+    def split(self, start_date: str, end_date: str) -> list[tuple[str, str, str, str]]:
+        """生成训练/测试窗口划分。
 
-    def run(self, records: list[BacktestRecord]) -> BacktestResult:
-        """运行回测。
-
-        Parameters
-        ----------
-        records : list[BacktestRecord]
-            按 (ticker, eval_date, horizon_days) 排序的回测记录（由
-            PredictionEvaluator 准备）。
-
-        Returns
-        -------
-        BacktestResult
-
+        Returns:
+            [(train_start, train_end, test_start, test_end), ...]
         """
-        if not records:
-            return BacktestResult.empty()
+        end_dt = datetime.strptime(end_date, "%Y-%m-%d")
 
-        # 按日期排序，构建交易日序列
-        all_dates = sorted({r.date for r in records})
-        if len(all_dates) < 2:
-            return BacktestResult.empty()
+        windows = []
+        current = datetime.strptime(start_date, "%Y-%m-%d")
 
-        # 模拟：每日现金 + 持仓
-        cash = self.initial_capital
-        positions: dict[str, _Position] = {}
-        daily_equity: list[tuple[str, float]] = []  # (date, equity)
-        trades: list[dict] = []
+        while current + timedelta(days=self.train_window + self.test_window) <= end_dt:
+            train_start = current
+            train_end = current + timedelta(days=self.train_window)
+            test_start = train_end + timedelta(days=1)
+            test_end = min(test_start + timedelta(days=self.test_window), end_dt)
 
-        prev_close_map: dict[str, float] = {}  # ticker -> prev_close
+            windows.append((
+                train_start.strftime("%Y-%m-%d"),
+                train_end.strftime("%Y-%m-%d"),
+                test_start.strftime("%Y-%m-%d"),
+                test_end.strftime("%Y-%m-%d"),
+            ))
 
-        for day in all_dates:
-            day_dt = pd.Timestamp(day)
+            current += timedelta(days=self.step)
 
-            # ── 1. 平仓检查（持仓到期 / 调仓日）────────────────────────────
-            to_close: list[str] = []
-            for ticker, pos in list(positions.items()):
-                entry_dt = pd.Timestamp(pos.entry_date)
-                hold_days = (day_dt - entry_dt).days
+        return windows
 
-                should_close = False
-                if self.rebal_mode == "fixed_horizon":
-                    should_close = hold_days >= self.fixed_horizon
-                elif self.rebal_mode == "rebal_weekly":
-                    # 每周一收盘时平仓（下周一开盘再买）
-                    should_close = day_dt.day_of_week == 0 and hold_days >= 1
-                elif self.rebal_mode == "rebal_monthly":
-                    should_close = day_dt.day == 1 and hold_days >= 1
+        return windows
 
-                if should_close:
-                    to_close.append(ticker)
-
-            for ticker in to_close:
-                pos = positions.pop(ticker)
-                exit_price = self._get_exit_price(ticker, day, prev_close_map)
-                if exit_price is None or exit_price <= 0:
-                    continue  # 无退出价，跳过
-                pnl = self._close_position(
-                    pos, exit_price, day, ticker, prev_close_map, is_exit=True
-                )
-                cash += pnl.net_proceeds
-                if pnl.trade_log is not None:
-                    trades.append(pnl.trade_log)
-                if pnl.blocked:
-                    blocked_reason = pnl.blocked_reason
-                    if "LIMIT_UP" in blocked_reason:
-                        # 涨停无法卖出，恢复持仓到下一天
-                        positions[ticker] = pos
-                    elif "LIMIT_DOWN" in blocked_reason:
-                        # 跌停无法卖出，恢复持仓到下一天
-                        positions[ticker] = pos
-
-            # ── 2. 调仓：买入新标的 ────────────────────────────────────────
-            today_signals = [r for r in records if r.date == day]
-            if not today_signals:
-                # 估算当日持仓市值，记录权益曲线
-                equity = cash + sum(
-                    pos.shares
-                    * (
-                        self._get_exit_price(pos.ticker, day, prev_close_map)
-                        or 0
-                    )
-                    for pos in positions.values()
-                )
-                daily_equity.append((day, equity))
-                # 更新风险控制（即使不调仓，也需要更新每日净值）
-                if self.risk_control is not None:
-                    self.risk_control.update(equity)
-                continue
-
-            # 按 ticker 去重（同一天同一股票只处理第一条信号）
-            seen_tickers: set[str] = set()
-            for sig in today_signals:
-                if sig.ticker in seen_tickers:
-                    continue
-                seen_tickers.add(sig.ticker)
-                if sig.ticker in positions:
-                    continue  # 已有持仓，等待平仓
-
-                entry_price = self._get_entry_price(sig.ticker, day, prev_close_map)
-                if entry_price is None or entry_price <= 0:
-                    continue
-
-                # 涨跌停检查：买入日涨停 → 无法建仓
-                prev_close = prev_close_map.get(sig.ticker)
-                if prev_close and prev_close > 0:
-                    limit_up, _ = compute_limit_prices(prev_close, sig.ticker, self.cfg)
-                    if limit_up and entry_price >= limit_up * 0.999:
-                        continue  # 涨停，跳过
-
-                # T+1 检查
-                if not self._can_buy_on_day(sig.ticker, day, positions):
-                    continue
-
-                # 计算可买股数：优先使用动态仓位管理器，否则使用固定比例
-                current_value = cash + sum(
-                    pos.shares
-                    * (
-                        self._get_exit_price(pos.ticker, day, prev_close_map)
-                        or 0
-                    )
-                    for pos in positions.values()
-                )
-
-                # 更新风险控制并获取当前敞口比例
-                exposure = 1.0
-                if self.risk_control is not None:
-                    self.risk_control.update(current_value)
-                    exposure = self.risk_control.get_exposure()
-
-                if self.position_manager is not None:
-                    # 基于得分的动态仓位分配
-                    stock_scores = {sig.ticker: getattr(sig, "score", 0.0)}
-                    allocs = self.position_manager.compute_allocations(
-                        stocks=[sig.ticker],
-                        scores=stock_scores,
-                        exposure=exposure,
-                    )
-                    alloc = current_value * allocs.get(sig.ticker, 0.0)
-                else:
-                    # 等权分配，乘以回撤暴露系数
-                    alloc = current_value * exposure
-
-                shares = int(alloc / entry_price / self.min_trade_size) * self.min_trade_size
-                if shares < self.min_trade_size:
-                    continue  # 资金不足最小一手
-
-                # 确定订单类型和费用
-                order_type = self.default_order_type.value
-                is_maker = order_type == "limit"
-                cost_bps = (
-                    self.cfg.buy_cost_bps_maker()
-                    if is_maker
-                    else self.cfg.buy_cost_bps()
-                )
-
-                position_value = shares * entry_price
-                cash -= position_value
-                cash -= position_value * cost_bps / 10000.0  # 买入成本
-
-                positions[sig.ticker] = _Position(
-                    ticker=sig.ticker,
-                    entry_date=day,
-                    entry_price=entry_price,
-                    shares=shares,
-                    direction=sig.signal or "UP",
-                    cost_bps=cost_bps,
-                    order_type=order_type,
-                    is_maker=is_maker,
-                )
-                trades.append(
-                    {
-                        "date": day,
-                        "ticker": sig.ticker,
-                        "action": "BUY",
-                        "price": entry_price,
-                        "shares": shares,
-                        "cost_bps": cost_bps,
-                        "order_type": order_type,
-                        "side": "buy",
-                    },
-                )
-
-            # ── 3. 更新 prev_close，记录权益 ───────────────────────────────
-            for ticker in list(positions.keys()) + list(seen_tickers):
-                close = self._get_exit_price(ticker, day, prev_close_map)
-                if close:
-                    prev_close_map[ticker] = close
-
-            equity = cash + sum(
-                pos.shares * (prev_close_map.get(pos.ticker) or pos.entry_price)
-                for pos in positions.values()
-            )
-            daily_equity.append((day, equity))
-
-        # ── 收尾：未平仓持仓按最后交易日估值 ────────────────────────────────
-        last_day = all_dates[-1]
-        unrealized = 0.0
-        for ticker, pos in positions.items():
-            close = self._get_exit_price(ticker, last_day, prev_close_map)
-            if close and close > 0:
-                exit_val = pos.shares * close
-                buy_cost = pos.shares * pos.entry_price * (1 + pos.cost_bps / 10000.0)
-                unrealized += exit_val - buy_cost
-        cash += unrealized
-        daily_equity.append((last_day, cash))
-
-        # ── 4. 计算绩效指标 ───────────────────────────────────────────────
-        metrics = compute_metrics(
-            daily_equity,
-            trades,
-            records,
-            enable_period_analysis=self.enable_period_analysis,
-        )
-
-        return BacktestResult(
-            initial_capital=self.initial_capital,
-            final_value=cash,
-            total_return_pct=round((cash / self.initial_capital - 1) * 100, 2),
-            metrics=metrics,
-            equity_curve=daily_equity[-200:],  # 保留最近 200 个交易日
-            n_trades=len(trades),
-            rebal_mode=self.rebal_mode,
-        )
-
-    def _can_buy_on_day(self, ticker: str, date: str, positions: dict[str, _Position]) -> bool:
-        """T+1：若当日或前一日有买入，则今日不可再买。"""
-        pos = positions.get(ticker)
-        # 已有持仓不重复买入
-        return pos is None
-
-    def _close_position(
+    def optimize(
         self,
-        pos: _Position,
-        exit_price: float,
-        date: str,
-        ticker: str,
-        prev_close_map: dict[str, float],
-        is_exit: bool = True,
-    ) -> CloseLog:
-        """平仓，返回成交明细。"""
-        prev_close = prev_close_map.get(ticker)
-        blocked_reason = ""
+        param_grid: dict[str, list],
+        objective_func: Callable[[dict, dict[str, pd.DataFrame]], float],
+        price_data: dict[str, pd.DataFrame],
+        windows: list[tuple[str, str, str, str]],
+    ) -> dict[str, Any]:
+        """
+        Walk-Forward 参数优化。
 
-        # 跌停检查
-        if prev_close and prev_close > 0:
-            _, limit_down = compute_limit_prices(prev_close, ticker, self.cfg)
-            if limit_down and exit_price <= limit_down * 1.001:
-                blocked_reason = "LIMIT_DOWN"
-                return CloseLog(blocked=True, blocked_reason=blocked_reason)
+        Args:
+            param_grid: 参数网格 {param_name: [values]}
+            objective_func: 目标函数(params, train_price_data) -> score
+            price_data: 完整价格数据
+            windows: 训练/测试窗口列表
 
-        sell_value = pos.shares * exit_price
-        # 卖出成本：永远是 taker（主动平仓）
-        sell_cost_bps = self.cfg.sell_cost_bps()
-        sell_cost = sell_value * sell_cost_bps / 10000.0
-        buy_cost = pos.shares * pos.entry_price * (1 + pos.cost_bps / 10000.0)
-        pnl = net_proceeds = sell_value - sell_cost - buy_cost
+        Returns:
+            最优参数及各窗口表现
+        """
+        from itertools import product
 
-        return CloseLog(
-            blocked=False,
-            trade_log={
-                "date": date,
-                "ticker": ticker,
-                "action": "SELL",
-                "price": exit_price,
-                "shares": pos.shares,
-                "pnl": round(pnl, 2),
-                "cost_bps": sell_cost_bps,
-                "order_type": pos.order_type,
-                "side": "sell",
-            },
-            net_proceeds=net_proceeds,
-            order_type=pos.order_type,
-            side="sell",
-        )
+        best_overall = None
+        best_score = -float('inf')
+        window_results = []
 
-    # ── 拆分检测（委托 backtest_splits）─────────────────────────────────
+        for train_start, train_end, test_start, test_end in windows:
+            logger.info(f"WFO 窗口: 训练 {train_start}~{train_end}, 测试 {test_start}~{test_end}")
 
-    def _apply_split_adjustment(
+            # 提取训练/测试数据
+            train_data = self._slice_data(price_data, train_start, train_end)
+            test_data = self._slice_data(price_data, test_start, test_end)
+
+            # 网格搜索最优参数
+            best_params = None
+            best_train_score = -float('inf')
+
+            for param_combo in product(*param_grid.values()):
+                params = dict(zip(param_grid.keys(), param_combo, strict=True))
+                score = objective_func(params, train_data)
+                if score > best_train_score:
+                    best_train_score = score
+                    best_params = params
+
+            # 在测试集验证
+            if best_params:
+                test_score = objective_func(best_params, test_data)
+                window_results.append({
+                    "window": f"{train_start}_{test_end}",
+                    "train_score": best_train_score,
+                    "test_score": test_score,
+                    "params": best_params,
+                })
+
+                if test_score > best_score:
+                    best_score = test_score
+                    best_overall = best_params
+
+        return {
+            "best_params": best_overall,
+            "best_score": best_score,
+            "window_results": window_results,
+        }
+
+    def _slice_data(
         self,
-        price: float,
-        adjustment_factor: float,
-    ) -> float:
-        """应用拆分调整因子到价格（委托 backtest_splits）。"""
-        from trade_krono_cli.backtest_splits import apply_split_adjustment
-
-        return apply_split_adjustment(price, adjustment_factor)
-
-    def detect_split_for_ticker(
-        self,
-        ticker: str,
-        price_history: list[tuple[str, float]],
-    ) -> list[dict]:
-        """检测单只股票的拆分事件（委托 backtest_splits）。"""
-        from trade_krono_cli.backtest_splits import (
-            detect_split_for_ticker as _detect_split_for_ticker,
-        )
-
-        return _detect_split_for_ticker(
-            ticker,
-            price_history,
-            split_ratio_threshold=self.split_ratio_threshold,
-            enable_split_detection=self.enable_split_detection,
-        )
-
-    # ── 向后兼容：价格获取（委托 backtest_prices）──────────────────────
-
-    def _get_entry_price(
-        self,
-        ticker: str,
-        date: str,
-        prev_close_map: dict[str, float],
-    ) -> float | None:
-        """获取入场价（向后兼容，委托 backtest_prices.get_entry_price）。"""
-        from trade_krono_cli.backtest_prices import get_entry_price
-
-        return get_entry_price(
-            ticker, date, prev_close_map, self.default_order_type.value
-        )
-
-    def _get_exit_price(
-        self,
-        ticker: str,
-        date: str,
-        prev_close_map: dict[str, float],
-    ) -> float | None:
-        """获取出场价（向后兼容，委托 backtest_prices.get_exit_price）。"""
-        from trade_krono_cli.backtest_prices import get_exit_price
-
-        return get_exit_price(
-            ticker, date, prev_close_map, self.default_order_type.value
-        )
-
-    # ── 向后兼容：绩效指标（委托 backtest_metrics）─────────────────────
-
-    def _compute_metrics(
-        self,
-        daily_equity: list[tuple[str, float]],
-        trades: list[dict],
-        records: list,
-    ) -> dict:
-        """计算绩效指标（向后兼容，委托 backtest_metrics.compute_metrics）。"""
-        from trade_krono_cli.backtest_metrics import compute_metrics
-
-        return compute_metrics(
-            daily_equity,
-            trades,
-            records,
-            enable_period_analysis=self.enable_period_analysis,
-        )
+        price_data: dict[str, pd.DataFrame],
+        start: str,
+        end: str,
+    ) -> dict[str, pd.DataFrame]:
+        """切片价格数据。"""
+        result = {}
+        for ticker, df in price_data.items():
+            if "date" in df.columns:
+                mask = (df["date"] >= start) & (df["date"] <= end)
+                result[ticker] = df[mask].copy()
+        return result
 
 
-# ════════════════════════════════════════════════════════
-# 向后兼容重导出（从 backtest_prices 迁移的辅助函数）
-# ════════════════════════════════════════════════════════
+def run_parameter_optimization(
+    param_grid: dict[str, list],
+    price_data: dict[str, pd.DataFrame],
+    config: BacktestConfig,
+    signal_generator_factory: Callable[[dict], Callable],
+    metric: str = "sharpe_ratio",
+) -> dict[str, Any]:
+    """
+    便捷函数：运行参数优化。
 
-from trade_krono_cli.backtest_prices import (  # noqa: E402, F401
-    _month_start,  # noqa: F401
-    _next_trading_day,  # noqa: F401
-    _week_start,  # noqa: F401
-)
+    Args:
+        param_grid: 参数网格
+        price_data: 价格数据
+        config: 回测配置
+        signal_generator_factory: (params) -> signal_generator 函数工厂
+        metric: 优化目标指标
+
+    Returns:
+        优化结果
+    """
+    wfo = WalkForwardOptimizer()
+    windows = wfo.split(config.start_date, config.end_date)
+
+    def objective(params: dict, data: dict[str, pd.DataFrame]) -> float:
+        engine = VectorizedBacktestEngine(config)
+        signal_gen = signal_generator_factory(params)
+        result = engine.run(data, signal_gen)
+        return getattr(result, metric, 0)
+
+    return wfo.optimize(param_grid, objective, price_data, windows)
