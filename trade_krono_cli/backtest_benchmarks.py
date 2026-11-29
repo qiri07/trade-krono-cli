@@ -12,6 +12,23 @@ from dataclasses import dataclass
 
 import numpy as np
 
+# ── 回测记录数据结构 ──────────────────────────────────────────────────────────
+
+
+@dataclass
+class BacktestRecord:
+    """回测单条信号的数据快照。"""
+
+    ticker: str
+    date: str
+    signal: str | None  # "BUY" / "HOLD" / "SELL"
+    entry_price: float | None
+    exit_price: float | None
+    horizon_days: int
+    pred_direction: str | None
+    actual_return_pct: float | None
+
+
 # ── 基准与超额收益 ────────────────────────────────────────────────────────────
 
 
@@ -76,23 +93,6 @@ def compute_excess_curve(
         cum_excess += (strategy_val - bench_val) / 100.0  # 简化近似
         excess.append((day, round(cum_excess * 100, 4)))
     return excess
-
-
-# ── 回测记录数据结构 ──────────────────────────────────────────────────────────
-
-
-@dataclass
-class BacktestRecord:
-    """回测单条信号的数据快照。"""
-
-    ticker: str
-    date: str
-    signal: str | None  # "BUY" / "HOLD" / "SELL"
-    entry_price: float | None
-    exit_price: float | None
-    horizon_days: int
-    pred_direction: str | None
-    actual_return_pct: float | None
 
 
 def build_backtest_records(

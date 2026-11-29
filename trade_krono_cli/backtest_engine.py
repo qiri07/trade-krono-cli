@@ -19,6 +19,43 @@ from loguru import logger
 
 from trade_krono_cli.risk_manager import MarketState, SignalType, calculate_position_size
 
+# ── 回测记录数据结构 ──────────────────────────────────────────────────────────
+
+
+@dataclass
+class BacktestRecord:
+    """回测单条信号的数据快照。"""
+
+    ticker: str
+    date: str
+    signal: str | None  # "BUY" / "HOLD" / "SELL"
+    entry_price: float | None
+    exit_price: float | None
+    horizon_days: int
+    pred_direction: str | None
+    actual_return_pct: float | None
+
+
+@dataclass
+class BacktestResult:
+    """单次完整回测的结果。"""
+
+    initial_capital: float = 1_000_000.0
+    final_value: float = 0.0
+    total_return_pct: float = 0.0
+    metrics: dict = field(default_factory=dict)
+    equity_curve: list[tuple[str, float]] = field(default_factory=list)
+    n_trades: int = 0
+    rebal_mode: str = "fixed_horizon"
+    records: list = field(default_factory=list)
+
+    @staticmethod
+    def empty() -> BacktestResult:
+        return BacktestResult()
+
+
+# ── 回测配置 ───────────────────────────────────────────────────────────────────
+
 
 @dataclass
 class BacktestConfig:
@@ -70,8 +107,8 @@ class DailyPortfolioSnapshot:
 
 
 @dataclass
-class BacktestResult:
-    """回测结果汇总。"""
+class VectorizedBacktestResult:
+    """回测结果汇总（向量化回测引擎使用）。"""
     config: BacktestConfig
     trades: list[TradeRecord]
     daily_snapshots: list[DailyPortfolioSnapshot]
@@ -485,7 +522,7 @@ class VectorizedBacktestEngine:
         self,
         price_data: dict[str, pd.DataFrame],
         signal_generator: Callable[[dict[str, pd.DataFrame], str], dict[str, dict]],
-    ) -> BacktestResult:
+    ) -> VectorizedBacktestResult:
         """
         运行回测主循环。
 
@@ -494,7 +531,7 @@ class VectorizedBacktestEngine:
             signal_generator: (price_data, date) -> signals 信号生成函数
 
         Returns:
-            BacktestResult
+            VectorizedBacktestResult
         """
         all_dates = set()
         for df in price_data.values():
@@ -527,10 +564,10 @@ class VectorizedBacktestEngine:
 
         return self._calculate_results()
 
-    def _calculate_results(self) -> BacktestResult:
+    def _calculate_results(self) -> VectorizedBacktestResult:
         """计算回测结果指标。"""
         if not self.daily_returns:
-            return BacktestResult(config=self.config, trades=[], daily_snapshots=[])
+            return VectorizedBacktestResult(config=self.config, trades=[], daily_snapshots=[])
 
         returns = np.array(self.daily_returns)
         equity = np.array(self.equity_curve)
@@ -608,7 +645,7 @@ class VectorizedBacktestEngine:
             monthly_returns = {k.strftime("%Y-%m"): round(v, 4) for k, v in monthly["return"].items()}
             yearly_returns = {int(k.year): round(v, 4) for k, v in yearly["return"].items()}
 
-        return BacktestResult(
+        return VectorizedBacktestResult(
             config=self.config,
             trades=self.trades,
             daily_snapshots=self.daily_snapshots,
@@ -805,5 +842,14 @@ def run_parameter_optimization(
     return wfo.optimize(param_grid, objective, price_data, windows)
 
 
-# 向后兼容别名
-BacktestEngine = VectorizedBacktestEngine
+# ── 向后兼容重导出（经典 EvalRecord 回测引擎）──────────────────────────────
+# 预测评估路径（PredictionEvaluator）仍使用 eval_data.BacktestResult 语义，
+# 由 backtest_legacy 提供；此处仅做名字转发，保持 ``from trade_krono_cli
+# .backtest_engine import BacktestEngine, OrderType`` 的旧导入路径可用。
+from trade_krono_cli.backtest_legacy import (  # noqa: E402, F401
+    BacktestEngine,
+    CloseLog,
+    OrderType,
+    Side,
+    TradeLog,
+)
