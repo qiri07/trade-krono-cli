@@ -11,6 +11,7 @@ from trade_krono_cli.data_providers.baostock_provider import BaostockProvider
 from trade_krono_cli.data_providers.base import KlineData, RealtimeQuote, StockMetadata
 from trade_krono_cli.data_providers.factory import (
     DataProviderFactory,
+    FetchRetryPolicy,
     get_data_factory,
     reset_data_factory,
 )
@@ -82,6 +83,46 @@ class TestDataProviderFactory:
             result = factory.fetch_kline("sh.600519", "2026-01-01", "2026-08-13")
             assert result is not None
             assert result.length == 1
+
+    def test_fetch_kline_timeout_then_fallback(self) -> None:
+        """主源 K 线拉取超时重试耗尽后应降级到备用源。"""
+        factory = DataProviderFactory(primary="p1", fallbacks=["p2"])
+        factory._retry_policy = FetchRetryPolicy(
+            max_retries=1, base_delay=0.0, max_delay=1.0
+        )
+
+        p1 = MagicMock()
+        p1.supports_kline = True
+        p1.fetch_kline.side_effect = TimeoutError("provider timed out")
+
+        p2 = MagicMock()
+        p2.supports_kline = True
+        mock_kline = KlineData(
+            timestamps=[datetime(2026, 8, 1)],
+            open=[100.0],
+            high=[101.0],
+            low=[99.0],
+            close=[100.5],
+            volume=[1e6],
+            amount=[1e8],
+        )
+        p2.fetch_kline.return_value = mock_kline
+
+        with (
+            patch.object(factory, "get_provider", side_effect=[p1, p2]),
+            patch.object(p1, "health_check", return_value=True),
+            patch.object(p2, "health_check", return_value=True),
+            patch.object(factory, "_rate_limiter") as mock_rl,
+        ):
+            mock_rl.acquire.return_value = 0
+            result = factory.fetch_kline(
+                "sh.600519", "2026-01-01", "2026-08-13", timeout_sec=0.5
+            )
+            assert result is mock_kline
+            assert p1.fetch_kline.call_count == 2  # 首次 + 1 次重试后放弃
+            p2.fetch_kline.assert_called_once_with(
+                "sh.600519", "2026-01-01", "2026-08-13", "d", "1"
+            )
 
     def test_fetch_quote_fallback(self) -> None:
         factory = DataProviderFactory(primary="mootdx", fallbacks=["akshare"])
@@ -573,6 +614,62 @@ class TestFetchKlineWithRetry:
             result = factory._fetch_kline_with_retry(
                 provider, "baostock", "sh.600519", "2026-01-01", "2026-08-13", "d", "1",
                 max_retries=3, base_delay=0.0, max_delay=1.0,
+            )
+            assert result is None
+
+    def test_retry_on_timeout_then_success(self) -> None:
+        """TimeoutError 应被重试，拉取成功后立即返回数据。"""
+        factory = DataProviderFactory()
+        from trade_krono_cli.data_providers.baostock_provider import BaostockProvider
+
+        provider = BaostockProvider()
+        mock_kline = KlineData(
+            timestamps=[datetime(2026, 8, 1)],
+            open=[100.0],
+            high=[101.0],
+            low=[99.0],
+            close=[100.5],
+            volume=[1e6],
+            amount=[1e8],
+        )
+        call_count = 0
+
+        def flaky_fetch(*args: object, **kwargs: object) -> KlineData:
+            nonlocal call_count
+            call_count += 1
+            if call_count < 3:
+                raise TimeoutError("provider timed out")
+            return mock_kline
+
+        with (
+            patch.object(provider, "fetch_kline", side_effect=flaky_fetch),
+            patch.object(factory, "_rate_limiter") as mock_rl,
+        ):
+            mock_rl.acquire.return_value = 0
+            result = factory._fetch_kline_with_retry(
+                provider, "baostock", "sh.600519", "2026-01-01", "2026-08-13", "d", "1",
+                max_retries=2, base_delay=0.0, max_delay=1.0,
+            )
+            assert result is mock_kline
+            assert call_count == 3
+
+    def test_retry_on_timeout_exhausted_returns_none(self) -> None:
+        """TimeoutError 重试耗尽后应返回 None，由调用方降级。"""
+        factory = DataProviderFactory()
+        from trade_krono_cli.data_providers.baostock_provider import BaostockProvider
+
+        provider = BaostockProvider()
+
+        with (
+            patch.object(
+                provider, "fetch_kline", side_effect=TimeoutError("always timed out")
+            ),
+            patch.object(factory, "_rate_limiter") as mock_rl,
+        ):
+            mock_rl.acquire.return_value = 0
+            result = factory._fetch_kline_with_retry(
+                provider, "baostock", "sh.600519", "2026-01-01", "2026-08-13", "d", "1",
+                max_retries=2, base_delay=0.0, max_delay=1.0,
             )
             assert result is None
 
@@ -1141,6 +1238,46 @@ class TestFetchKlineFromProviderEdge:
             assert result is not None
             mock_sleep.assert_any_call(0.5)
 
+    def test_fetch_kline_from_provider_timeout_forwarded(self) -> None:
+        """timeout_sec 应透传至 _fetch_kline_with_retry；缺省读取 Settings。"""
+        factory = DataProviderFactory()
+        from trade_krono_cli.data_providers.baostock_provider import BaostockProvider
+
+        provider = BaostockProvider()
+        mock_kline = KlineData(
+            timestamps=[datetime(2026, 8, 1)],
+            open=[100.0],
+            high=[101.0],
+            low=[99.0],
+            close=[100.5],
+            volume=[1e6],
+            amount=[1e8],
+        )
+
+        with (
+            patch.object(factory, "get_provider", return_value=provider),
+            patch.object(provider, "fetch_kline", return_value=mock_kline),
+            patch.object(provider, "health_check", return_value=True),
+            patch.object(factory, "_rate_limiter") as mock_rl,
+            patch.object(
+                factory, "_fetch_kline_with_retry", return_value=mock_kline
+            ) as mock_retry,
+        ):
+            mock_rl.acquire.return_value = 0
+            factory.fetch_kline_from_provider(
+                "baostock", "sh.600519", "2026-01-01", "2026-08-13", timeout_sec=7.5
+            )
+            mock_retry.assert_called_once()
+            _, kwargs = mock_retry.call_args
+            assert kwargs["timeout_sec"] == 7.5
+
+            mock_retry.reset_mock()
+            factory.fetch_kline_from_provider(
+                "baostock", "sh.600519", "2026-01-01", "2026-08-13"
+            )
+            _, kwargs = mock_retry.call_args
+            assert kwargs["timeout_sec"] is not None
+
 
 # ════════════════════════════════════════════════════════
 # fetch_quote — 健康检查失败 / 限流等待 / 空结果
@@ -1187,6 +1324,30 @@ class TestFetchQuoteEdge:
             result = factory.fetch_quote("sh.600519")
             assert result is not None
             mock_sleep.assert_any_call(0.5)
+
+    def test_fetch_quote_empty_then_fallback(self) -> None:
+        """首个 Provider 返回空行情时应继续降级，直到有数据的源。"""
+        factory = DataProviderFactory(primary="p1", fallbacks=["p2"])
+        p1 = MagicMock()
+        p1.supports_quote = True
+        p1.fetch_quote.return_value = None  # 空结果
+        p2 = MagicMock()
+        p2.supports_quote = True
+        mock_quote = RealtimeQuote(ticker="sh.600519", price=1800.0, source="p2")
+        p2.fetch_quote.return_value = mock_quote
+
+        with (
+            patch.object(factory, "get_provider", side_effect=[p1, p2]),
+            patch.object(p1, "health_check", return_value=True),
+            patch.object(p2, "health_check", return_value=True),
+            patch.object(factory, "_rate_limiter") as mock_rl,
+        ):
+            mock_rl.acquire.return_value = 0
+            result = factory.fetch_quote("sh.600519")
+            assert result is mock_quote
+            assert result.price == 1800.0
+            p1.fetch_quote.assert_called_once_with("sh.600519")
+            p2.fetch_quote.assert_called_once_with("sh.600519")
 
     def test_fetch_quote_empty_returns_none(self) -> None:
         """Provider 返回空行情时应直接返回 None，不降级。"""

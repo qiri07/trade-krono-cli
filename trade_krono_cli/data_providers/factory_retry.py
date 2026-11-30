@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import time
 from concurrent.futures import ThreadPoolExecutor
-from concurrent.futures import TimeoutError as FutureTimeoutError
 from typing import TYPE_CHECKING, Any
 
 from loguru import logger
@@ -211,12 +210,6 @@ def fetch_kline_with_retry(
             # 空数据不重试，直接返回 None
             logger.debug(f"{name} 返回空数据: {ticker}")
             return None
-        except FutureTimeoutError as exc:
-            # 超时快速失败：抛出 TimeoutError，由同一 try 的 except policy.retry_on
-            # 统一重试，重试耗尽后返回 None 由调用方降级到下一个 Provider。
-            raise TimeoutError(
-                f"{name} K 线拉取超时 {ticker}: 已超过 {timeout_sec:.0f}s，快速失败并降级"
-            ) from exc
         except policy.retry_on as e:
             # 可重试异常：网络错误、超时等
             last_error = str(e)[:100]

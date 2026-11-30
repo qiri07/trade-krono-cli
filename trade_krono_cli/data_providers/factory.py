@@ -377,11 +377,14 @@ class DataProviderFactory(ProviderInstanceManager):
         end_date: str,
         frequency: str = "d",
         adjustflag: str = "1",
+        timeout_sec: float | None = None,
     ) -> KlineData | None:
         """从指定 Provider 拉取 K 线（带限流 + 指数退避重试），不做降级。
 
         用于「该市场只有唯一有效数据源」的场景（如港股 ``akshare_hk``），
         避免默认降级链对其他市场源发起无效请求。
+
+        若 ``timeout_sec`` 为 None，则从 Settings ``provider_timeout_sec`` 读取。
 
         Args:
             provider_name: Provider 名称，如 ``"akshare_hk"``。
@@ -390,10 +393,14 @@ class DataProviderFactory(ProviderInstanceManager):
             end_date: 结束日期 ``YYYY-MM-DD``。
             frequency: K 线周期，默认日线。
             adjustflag: 复权方式，默认 ``"1"``（后复权）。
+            timeout_sec: 单次调用超时上限（秒）。缺省从 Settings ``provider_timeout_sec`` 读取。
 
         Returns:
             :class:`KlineData`；Provider 不可用或无数据时返回 ``None``。
         """
+        if timeout_sec is None:
+            timeout_sec = get_settings().provider_timeout_sec
+
         provider = self.get_provider(provider_name)
         if provider is None or not provider.supports_kline:
             logger.warning(f"{provider_name}: Provider 不可用或不支持 K 线")
@@ -404,7 +411,14 @@ class DataProviderFactory(ProviderInstanceManager):
             time.sleep(wait_time)
 
         return self._fetch_kline_with_retry(
-            provider, provider_name, ticker, start_date, end_date, frequency, adjustflag
+            provider,
+            provider_name,
+            ticker,
+            start_date,
+            end_date,
+            frequency,
+            adjustflag,
+            timeout_sec=timeout_sec,
         )
 
     def fetch_quote(self, ticker: str) -> RealtimeQuote | None:
