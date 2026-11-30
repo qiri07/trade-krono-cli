@@ -1478,8 +1478,9 @@ InvestmentDecision(signal, confidence, expected_return, thesis, risks, ...)
 6. 双均线金叉   → scripts/double_ma_golden_cross.py（默认完整模式含 ROE+净利润；--lite 仅技术分析；已过滤 ST / 北交所）
 7. AI 核实      → Nemotron 3.5 Super VL 120B A12B（NVIDIA/OpenRouter API）
 8. 飞书推送     → scripts/feishu_cli.py（统一入口：buffett / text / daily / ci 模式）
-9. 综合交集汇总 → scripts/combined_stock_analysis.py（白名单/巴菲特合并为单一来源，
-                  技术面+基本面评估 + AI 核实 + 飞书汇总卡片 + 逐只卡片）
+9. 综合交集汇总 → scripts/combined_stock_analysis.py（多因子共振：4 大因子簇正交加权 +
+                  市场状态自适应权重 + 风控评估 + 可选历史回测；输出 JSON 与
+                  combined_intersection_YYYYMMDD.md 报告；AI 核实 + 飞书汇总卡片 + 逐只卡片）
 
 
 执行入口：bash scripts/daily_flow.sh → 调度 uv run python scripts/flow_runner.py run --all

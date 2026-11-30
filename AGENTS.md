@@ -22,7 +22,8 @@ uv run trade-krono-cli a-stock-screen --all                    # A股硬过滤�
 uv run python scripts/launch_signal_scan.py                    # 大行情启动信号扫描
 uv run python scripts/intraday_scan.py                         # 盘中技术信号扫描
 uv run python -m scripts.six_dim_screen                        # 六维选股
-uv run python scripts/combined_stock_analysis.py               # 综合交集汇总
+uv run python scripts/combined_stock_analysis.py               # 多因子共振综合汇总
+uv run python scripts/combined_stock_markdown.py --date 2026-11-27  # 由汇总 JSON 生成 Markdown 报告
 uv run python scripts/buffett_daily.py                         # 巴菲特筛选+推送
 uv run python scripts/full_history_sync.py                     # 全量历史同步
 uv run python scripts/etf_history_sync.py                      # ETF 数据同步
@@ -72,7 +73,10 @@ outputs/            # 运行结果：缓存、报告、日志（部分已 gitign
 - **启动信号扫描**（`scripts/launch_signal_scan.py`）：全市场扫描大行情启动特征股票，支持单轮 / 自动调参 / 参数网格搜索，结果汇总为一条推送消息
 - **盘中扫描**（`scripts/intraday_scan.py`）：盘中分钟级技术信号检测（金叉 / 多头 / MACD / 三线共振）
 - **六维选股**（`scripts/six_dim_screen.py`）：逻辑 / 估值 / 位置 / 趋势 / 股东人数 / 量价六维打分
-- **综合交集汇总**（`scripts/combined_stock_analysis.py`）：多选股结果取交集，生成推荐报告并推送
+- **综合交集汇总**（`scripts/combined_stock_analysis.py`）：多因子共振框架（4 大正交因子簇 + 市场状态自适应权重 + 风控评估 + 可选历史回测），输出 `combined_intersection_YYYYMMDD.json` 与 `.md` 报告，并推送飞书
+- **Markdown 报告**（`scripts/combined_stock_markdown.py`）：把汇总 JSON 渲染为可读报告（市场状态解读、因子簇 ASCII 雷达图、候选明细、风控提示、回测汇总）
+- **因子簇 / 市场状态 / 风控**（`trade_krono_cli/factor_clusters.py`、`market_state.py`、`risk_manager.py`）：4 簇正交共振评分、牛/熊/震荡三态识别与动态权重、信号级风控与 ATR 仓位
+- **回测引擎**（`trade_krono_cli/backtest_engine.py`、`backtest_legacy.py`）：向量化回测 + Walk-Forward 优化；经典 EvalRecord 回测引擎（`BacktestEngine`，返回 `eval_data.BacktestResult`）保留供预测评估使用
 - **巴菲特筛选**（`tests/buffett_screen_parallel.py`）：基本面六闸门选股
 - **飞书推送**（`scripts/feishu_cli.py`）：统一通知入口，支持多种消息模板与多频道
 - **共享数据导出**（`scripts/export_shared_data.py`）：将缓存数据导出为 CSV / Parquet / HDF5 / qlib / vnpy 等多种格式

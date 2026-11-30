@@ -230,11 +230,20 @@ def attach_backtest(
             bt = run_backtest(eval_records, rebal_mode="fixed_horizon", fixed_horizon=horizon)
             metrics = bt.metrics or {}
             has_signal_history = bool(eval_records)
+            # 无成交时不展示绩效指标（0.0 是有效值，不能用 `or None` 兜底）
+            has_trades = bt.n_trades > 0
+
+            def _metric(key: str, _metrics: dict = metrics, _ok: bool = has_trades) -> float | None:
+                if not _ok:
+                    return None
+                value = _metrics.get(key)
+                return float(value) if isinstance(value, (int, float)) else None
+
             cand.backtest = BacktestView(
                 total_return_pct=bt.total_return_pct if has_signal_history else None,
-                sharpe_ratio=metrics.get("sharpe_ratio") or None,
-                max_drawdown_pct=metrics.get("max_drawdown_pct") or None,
-                win_rate_pct=metrics.get("win_rate_pct") or None,
+                sharpe_ratio=_metric("sharpe_ratio"),
+                max_drawdown_pct=_metric("max_drawdown_pct"),
+                win_rate_pct=_metric("win_rate_pct"),
                 n_trades=bt.n_trades,
                 n_signals=len(eval_records),
                 horizon_days=horizon,
