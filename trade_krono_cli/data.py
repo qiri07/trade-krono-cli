@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import time
 import urllib.error
 import urllib.request
 from datetime import datetime, timedelta
@@ -15,8 +16,9 @@ import pandas as pd
 from loguru import logger
 
 from trade_krono_cli.cache import get_cache
+from trade_krono_cli.config import get_settings
 from trade_krono_cli.data_providers import get_data_factory
-from trade_krono_cli.security import retry, validate_date, validate_ticker
+from trade_krono_cli.security import validate_date, validate_ticker
 from trade_krono_cli.utils.helpers import (
     next_business_days,  # noqa: F401
     validate_data_freshness,  # noqa: F401
@@ -29,7 +31,6 @@ from trade_krono_cli.utils.kline_validator import validate_kline_complete
 # ═══════════════════════════════════════════════════════
 
 
-@retry(max_attempts=3, base_delay=2.0, exceptions=(RuntimeError, ConnectionError))
 def fetch_kline(
     ticker: str,
     start_date: str,
@@ -390,17 +391,40 @@ def fetch_realtime_quote(ticker: str) -> dict:
     返回 {price, pe, pb, market_cap, turnover} 或 {}。
 
     字段均安全解析：字段缺失或非数字时该项为 None，不抛异常。
+    单次调用受 settings.provider_timeout_sec 限制，超时或网络错误会
+    按 settings.retry_max_attempts 重试，耗尽后返回 {}。
     """
     ticker = validate_ticker(ticker)
     code = ticker.split(".")[-1]
     prefix = ticker.split(".")[0]
 
+    settings = get_settings()
+    timeout_sec = settings.provider_timeout_sec
+    max_attempts = settings.retry_max_attempts
+    base_delay = settings.retry_base_delay
+
     url = f"https://qt.gtimg.cn/q={prefix}{code}"
-    try:
-        with urllib.request.urlopen(url, timeout=5) as resp:
-            raw = resp.read().decode("gbk", errors="ignore")
-    except (urllib.error.URLError, OSError):
-        return {}
+    last_error = ""
+    raw = ""
+    for attempt in range(1, max_attempts + 1):
+        try:
+            with urllib.request.urlopen(url, timeout=timeout_sec) as resp:
+                raw = resp.read().decode("gbk", errors="ignore")
+            break
+        except (urllib.error.URLError, OSError, TimeoutError) as e:
+            last_error = str(e)[:100]
+            if attempt < max_attempts:
+                delay = base_delay * (2 ** (attempt - 1))
+                logger.warning(
+                    f"⚠️  第 {attempt}/{max_attempts} 次实时行情获取失败 {ticker}: {last_error}, "
+                    f"{delay:.1f}s 后重试...",
+                )
+                time.sleep(delay)
+                continue
+            logger.warning(
+                f"实时行情获取失败 {ticker}: {last_error}（重试{max_attempts}次后放弃）"
+            )
+            return {}
 
     fields = raw.split("~")
     if len(fields) < _TQ_MIN_FIELDS:

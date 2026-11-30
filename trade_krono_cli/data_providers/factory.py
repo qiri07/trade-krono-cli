@@ -215,6 +215,7 @@ class DataProviderFactory(ProviderInstanceManager):
         max_retries: int | None = None,
         base_delay: float | None = None,
         max_delay: float | None = None,
+        timeout_sec: float | None = None,
         retry_on: tuple[type[Exception], ...] = (ConnectionError, TimeoutError, OSError),
     ) -> KlineData | None:
         """对单个 Provider 带指数退避重试地拉取 K 线。
@@ -229,6 +230,7 @@ class DataProviderFactory(ProviderInstanceManager):
         若 ``max_retries``/``base_delay``/``max_delay`` 为 None，则从全局 Settings
         中读取（对应环境变量 ``RATE_LIMIT_MAX_RETRIES`` /
         ``RATE_LIMIT_BASE_BACKOFF`` / ``RATE_LIMIT_MAX_BACKOFF``）。
+        若 ``timeout_sec`` 为 None，则从 Settings ``provider_timeout_sec`` 读取。
 
         Returns
         -------
@@ -257,6 +259,7 @@ class DataProviderFactory(ProviderInstanceManager):
             record_fail=self._record_provider_fail,
             record_success=self._record_provider_success,
             record_429=self._rate_limiter.record_429,
+            timeout_sec=timeout_sec,
         )
 
     def _retry_fetch(
@@ -316,15 +319,21 @@ class DataProviderFactory(ProviderInstanceManager):
         end_date: str,
         frequency: str = "d",
         adjustflag: str = "1",
+        timeout_sec: float | None = None,
     ) -> KlineData | None:
         """拉取 K 线数据，带限流和重试，按优先级尝试各 Provider，失败自动降级。
 
         北交所（bj.）股票由 baostock/mootdx 不支持，强制优先使用 tonghuashun。
 
+        若 ``timeout_sec`` 为 None，则从 Settings ``provider_timeout_sec`` 读取。
+
         Returns
         -------
         KlineData | None
         """
+        if timeout_sec is None:
+            timeout_sec = get_settings().provider_timeout_sec
+
         chain = self._chain_for_ticker(ticker)
 
         for name in chain:
@@ -346,7 +355,14 @@ class DataProviderFactory(ProviderInstanceManager):
 
             # 带指数退避重试；重试耗尽后降级到下一个 provider
             data = self._fetch_kline_with_retry(
-                provider, name, ticker, start_date, end_date, frequency, adjustflag
+                provider,
+                name,
+                ticker,
+                start_date,
+                end_date,
+                frequency,
+                adjustflag,
+                timeout_sec=timeout_sec,
             )
             if data is not None:
                 return data
@@ -422,9 +438,8 @@ class DataProviderFactory(ProviderInstanceManager):
             )
             if quote is not None:
                 return quote
-            # 空数据不降级，直接返回 None
-            logger.debug(f"{name} 返回空行情: {ticker}")
-            return None
+            # 空数据不立即放弃，继续降级到下一个 Provider（备用源自动切换）
+            logger.debug(f"{name} 返回空行情: {ticker}，继续降级")
         return None
 
     def fetch_metadata(self, ticker: str) -> StockMetadata | None:

@@ -9,6 +9,8 @@
 from __future__ import annotations
 
 import time
+from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import TimeoutError as FutureTimeoutError
 from typing import TYPE_CHECKING, Any
 
 from loguru import logger
@@ -149,10 +151,13 @@ def fetch_kline_with_retry(
     record_fail: Callable[[str], None] | None = None,
     record_success: Callable[[str], None] | None = None,
     record_429: Callable[[str], None] | None = None,
+    timeout_sec: float | None = None,
 ) -> Any | None:
     """对单个 Provider 带指数退避重试地拉取 K 线。
 
-    重试耗尽后返回 None，由调用方决定是否降级到下一个 Provider。
+    单次调用被 ``timeout_sec`` 秒的线程池超时包裹：超时抛出
+    ``TimeoutError``，由 ``policy.retry_on``（已含 ``TimeoutError``）
+    统一重试，重试耗尽后返回 None，由调用方降级到下一个 Provider。
     空数据不重试，直接返回 None。
 
     Args:
@@ -166,10 +171,16 @@ def fetch_kline_with_retry(
         policy: 重试策略实例。
         rate_limiter: 限流器实例。
         record_fail / record_success / record_429: 熔断器回调。
+        timeout_sec: 单次调用超时上限（秒）。缺省从 Settings ``provider_timeout_sec`` 读取。
 
     Returns:
         成功返回 KlineData，重试耗尽或空数据返回 None。
     """
+    if timeout_sec is None:
+        from trade_krono_cli.config import get_settings
+
+        timeout_sec = get_settings().provider_timeout_sec
+
     limiter = rate_limiter or RateLimiter.get_instance()
     on_fail = record_fail or (lambda n: None)
     on_success = record_success or (lambda n: None)
@@ -180,7 +191,16 @@ def fetch_kline_with_retry(
 
     for attempt in range(policy.max_retries + 1):
         try:
-            data = provider.fetch_kline(ticker, start_date, end_date, frequency, adjustflag)
+            with ThreadPoolExecutor(max_workers=1) as executor:
+                future = executor.submit(
+                    provider.fetch_kline,
+                    ticker,
+                    start_date,
+                    end_date,
+                    frequency,
+                    adjustflag,
+                )
+                data = future.result(timeout=timeout_sec)
             if data is not None and not data.is_empty:
                 limiter.record_success(name)
                 on_success(name)
@@ -191,6 +211,12 @@ def fetch_kline_with_retry(
             # 空数据不重试，直接返回 None
             logger.debug(f"{name} 返回空数据: {ticker}")
             return None
+        except FutureTimeoutError as exc:
+            # 超时快速失败：抛出 TimeoutError，由同一 try 的 except policy.retry_on
+            # 统一重试，重试耗尽后返回 None 由调用方降级到下一个 Provider。
+            raise TimeoutError(
+                f"{name} K 线拉取超时 {ticker}: 已超过 {timeout_sec:.0f}s，快速失败并降级"
+            ) from exc
         except policy.retry_on as e:
             # 可重试异常：网络错误、超时等
             last_error = str(e)[:100]

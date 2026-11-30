@@ -282,6 +282,11 @@ class Settings:
     )
     """指数退避最大时间（秒），默认 60。"""
 
+    provider_timeout_sec: float = field(
+        default_factory=lambda: float(os.getenv("PROVIDER_TIMEOUT_SEC", "15.0")),
+    )
+    """单次数据源调用超时上限（秒），超时即快速失败并降级到备用源，默认 15。"""
+
     # ── 同步白名单配置 ──────────────────────────────────────
     sync_whitelist: str = field(default_factory=lambda: os.getenv("SYNC_WHITELIST", ""))
     """同步白名单，逗号分隔的6位股票代码（不含sh./sz./bj.前缀），如 \"600519,000858\"。"""
