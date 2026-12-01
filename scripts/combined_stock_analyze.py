@@ -94,15 +94,17 @@ def _build_eval_records(ticker: str, date_str: str, days: int, horizon: int) -> 
     norm_ticker = normalize_ticker_key(ticker)
 
     records: list[EvalRecord] = []
-    seen_dates: set[str] = set()
+    seen_keys: set[tuple[str, str]] = set()
     for job in jobs:
         job_date = str(job.get("date") or "")
         if not job_date or job_date < window_start or job_date > date_str:
             continue
-        if job_date in seen_dates:
-            continue
         job_id = str(job.get("job_id") or "")
         if not job_id:
+            continue
+        # 按 (job, ticker) 粒度去重：同一天不同 job 的同一只股票各自保留一条记录
+        dedup_key = (job_id, norm_ticker)
+        if dedup_key in seen_keys:
             continue
 
         sig = _lookup_signal(research, job_id, norm_ticker)
@@ -121,8 +123,8 @@ def _build_eval_records(ticker: str, date_str: str, days: int, horizon: int) -> 
         if exit_price is None or exit_price <= 0:
             continue
 
-        # 日期去重标记：信号与价格校验全部通过后才计入，同天后续 job 不再重复产出记录
-        seen_dates.add(job_date)
+        # 仅在信号与价格校验全部通过后标记已处理，避免重复产出同一 (job, ticker) 的记录
+        seen_keys.add(dedup_key)
 
         gross = calc_return(entry_price, exit_price)
         net = apply_roundtrip_cost(gross, 17.0)

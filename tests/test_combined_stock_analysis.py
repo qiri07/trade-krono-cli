@@ -474,6 +474,7 @@ class TestMainFlagWiring:
                         min_score=0.25,
                         min_clusters=2,
                         min_sources=2,
+                        filter_mode="union",
                         sort_by="hits",
                         max_analyze=60,
                         push=1,
@@ -533,6 +534,7 @@ class TestMainFlagWiring:
                 min_score=0.25,
                 min_clusters=2,
                 min_sources=2,
+                filter_mode="union",
                 sort_by="hits",
                 max_analyze=60,
                 push=1,
@@ -839,7 +841,7 @@ class TestBuildEvalRecords:
             return _build_eval_records("002027", self.DATE_STR, 90, 5)
 
     def test_same_day_jobs_yield_single_record(self) -> None:
-        """同一天多个 job 均有效时仅产出 1 条记录，取最新 run 的信号。"""
+        """同一天多个 job 按 (job, ticker) 粒度各自产出记录，不再一票否决。"""
         jobs = [
             {"job_id": "job-latest", "date": "2026-11-10"},
             {"job_id": "job-earlier", "date": "2026-11-10"},
@@ -850,9 +852,10 @@ class TestBuildEvalRecords:
         }
         prices = {"2026-11-10": 10.0, "2026-11-15": 11.0}
         records = self._run(jobs, ta_by_job, prices)
-        assert len(records) == 1
-        assert records[0].eval_date == "2026-11-10"
-        assert records[0].ta_signal == "多头排列✅"
+        # (job_id, ticker) 粒度去重：两个不同 job 各产出一条记录
+        assert len(records) == 2
+        signals = {r.ta_signal for r in records}
+        assert signals == {"多头排列✅", "偏多"}
 
     def test_signal_less_job_does_not_block_same_day_jobs(self) -> None:
         """同天首个 job 无信号时不应消耗该日期，后续 job 仍产出记录。"""
