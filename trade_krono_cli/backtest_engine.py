@@ -196,7 +196,7 @@ class VectorizedBacktestEngine:
 
         返回 {ticker: DataFrame[date, open, high, low, close, volume]}
         """
-        from trade_krono_cli.cache import Cache
+        from trade_krono_cli.cache import Cache  # noqa: PLC0415
 
         cache = Cache()
         price_data: dict[str, pd.DataFrame] = {}
@@ -210,7 +210,7 @@ class VectorizedBacktestEngine:
 
     def load_benchmark_data(self, symbol: str, start_date: str, end_date: str) -> pd.DataFrame:
         """加载基准指数数据。"""
-        from trade_krono_cli.market_state import _load_index_klines
+        from trade_krono_cli.market_state import _load_index_klines  # noqa: PLC0415
         days = (datetime.strptime(end_date, "%Y-%m-%d") - datetime.strptime(start_date, "%Y-%m-%d")).days + 10
         df = _load_index_klines(symbol, days, end_date)
         if df is not None:
@@ -225,6 +225,7 @@ class VectorizedBacktestEngine:
         self,
         price_data: dict[str, pd.DataFrame],
         date: str,
+        market_state: MarketState | str = MarketState.SIDEWAYS,
     ) -> dict[str, dict]:
         """
         计算当日所有标的的交易信号。
@@ -234,8 +235,8 @@ class VectorizedBacktestEngine:
 
         返回 {ticker: {"signal": 1/0/-1, "score": 0-1, "type": SignalType, "atr": float, "stop_loss": float, "take_profit": float}}
         """
-        from scripts.daily_analysis import analyze_stock
-        from trade_krono_cli.factor_clusters import build_resonance_result
+        from scripts.daily_analysis import analyze_stock  # noqa: PLC0415
+        from trade_krono_cli.factor_clusters import build_resonance_result  # noqa: PLC0415
 
         signals: dict[str, dict] = {}
         for ticker, df in price_data.items():
@@ -253,7 +254,8 @@ class VectorizedBacktestEngine:
             signal = 1 if tech_score > 0.6 else (-1 if tech_score < 0.4 else 0)
 
             # 共振得分（基于命中来源，此处仅用 close_price 作为价格参考）
-            resonance = build_resonance_result(ticker, [], market_state="SIDEWAYS")
+            _ms = market_state.value if isinstance(market_state, MarketState) else market_state
+            resonance = build_resonance_result(ticker, [], market_state=_ms)
             resonance_score = resonance.final_score
 
             # 综合得分：技术面 70% + 共振 30%
@@ -278,7 +280,7 @@ class VectorizedBacktestEngine:
             signals[ticker] = {
                 "signal": signal,
                 "score": combined_score,
-                "signal_type": "trend_following",
+                "signal_type": SignalType.TREND_FOLLOWING.value,
                 "atr": atr,
                 "entry_price": close_price,
                 "stop_loss": close_price - 2.0 * atr if atr > 0 else None,
@@ -295,7 +297,7 @@ class VectorizedBacktestEngine:
         """计算建议买入股数。"""
         entry_price = signal.get("entry_price", 0)
         atr = signal.get("atr", 0)
-        signal_type = SignalType(signal.get("signal_type", "trend_following"))
+        signal_type = SignalType(signal.get("signal_type", SignalType.TREND_FOLLOWING.value))
         signal_score = signal.get("score", 0.5)
 
         if entry_price <= 0 or atr <= 0:
