@@ -305,6 +305,7 @@ class StockCandidate:
     resonance_data: dict | None = None
     risk_level: str | None = None
     risk_alerts: list | None = None
+    filter_paths: list[str] = field(default_factory=list)
 
     @property
     def tech(self) -> TechView:

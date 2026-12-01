@@ -106,6 +106,7 @@ def _build_candidate_entry(c: StockCandidate) -> dict[str, object]:
         entry["resonance"] = c.resonance_data
     entry["risk_level"] = c.risk_level if c.risk_level else None
     entry["risk_alerts"] = c.risk_alerts if c.risk_alerts else []
+    entry["filter_paths"] = c.filter_paths if c.filter_paths else []
 
     return entry
 
@@ -228,6 +229,13 @@ def main() -> None:
         help="回测持仓周期（交易日，默认 5）",
     )
     parser.add_argument(
+        "--filter-mode",
+        type=str,
+        default="union",
+        choices=["resonance", "legacy", "union", "intersection"],
+        help="过滤模式：resonance=仅共振过滤，legacy=仅传统交集，union=两者并集，intersection=两者取交（默认 union）",
+    )
+    parser.add_argument(
         "--strict",
         type=int,
         default=0,
@@ -346,32 +354,59 @@ def main() -> None:
 
         resonance_results.append(c)
 
-    # 共振过滤
-    filtered = filter_by_resonance(
+    # 共振过滤（独立路径，记录通过名单用于并集/交集模式）
+    resonance_filtered = filter_by_resonance(
         resonance_results,
         min_final_score=args.min_score,
         min_active_clusters=args.min_clusters if hasattr(args, 'min_clusters') else 2,
         market_state=market_state.value,
     )  # type: ignore[assignment]
+    resonance_codes = {c["code"] for c in resonance_filtered}
 
     logger.info(
-        f"共振过滤：{len(resonance_results)} → {len(filtered)} 只 "
+        f"共振过滤：{len(resonance_results)} → {len(resonance_filtered)} 只 "
         f"(min_score={args.min_score}, min_clusters={args.min_clusters if hasattr(args, 'min_clusters') else 2})"
     )
 
-    # ── 兼容模式：传统交集计数过滤（最少命中选股线数）─────────────
+    # 传统交集过滤（独立路径，记录通过名单用于并集/交集模式）
+    legacy_filtered: list[dict[str, Any]] = []
     if args.min_sources and args.min_sources > 0:
-        source_sets = collect_source_sets(args.date)
         legacy_filtered = legacy_intersection_filter(source_sets, args.min_sources)
-        legacy_codes = {c["code"] for c in legacy_filtered}
-        filtered = [c for c in filtered if c["code"] in legacy_codes]
-        logger.info(
-            f"交集过滤（最少 {args.min_sources} 条线）：{len(filtered)} 只通过"
-        )
+    legacy_codes = {c["code"] for c in legacy_filtered}
+    logger.info(
+        f"传统交集过滤（最少 {args.min_sources} 条线）：{len(legacy_filtered)} 只通过"
+    )
+
+    # 按 filter_mode 合并两路过滤结果
+    filter_mode = args.filter_mode
+    if filter_mode == "resonance":
+        filtered = resonance_filtered
+    elif filter_mode == "legacy":
+        filtered = legacy_filtered
+    elif filter_mode == "intersection":
+        intersection_codes = resonance_codes & legacy_codes
+        filtered = [c for c in resonance_filtered if c["code"] in intersection_codes]
+    else:  # "union" (默认)
+        # 以 resonance_filtered 为主序，补充 legacy 中未被 resonance 覆盖的条目
+        legacy_by_code = {c["code"]: c for c in legacy_filtered}
+        filtered = list(resonance_filtered)
+        for c in legacy_filtered:
+            if c["code"] not in resonance_codes:
+                filtered.append(legacy_by_code[c["code"]])
+        filtered.sort(key=lambda x: -x.get("final_score", 0))
+
+    # 为每条候选标记通过的过滤路径
+    for c in filtered:
+        c["filter_paths"] = []
+        if c["code"] in resonance_codes:
+            c["filter_paths"].append("resonance")
+        if c["code"] in legacy_codes:
+            c["filter_paths"].append("legacy")
 
     logger.info(
-        f"综合过滤：{len(resonance_results)} → {len(filtered)} 只 "
-        f"(min_score={args.min_score}, min_clusters={args.min_clusters if hasattr(args, 'min_clusters') else 2}, min_sources={args.min_sources})"
+        f"综合过滤（mode={filter_mode}）：{len(resonance_results)} → {len(filtered)} 只 "
+        f"(resonance={len(resonance_filtered)}, legacy={len(legacy_filtered)}, "
+        f"min_score={args.min_score}, min_clusters={args.min_clusters if hasattr(args, 'min_clusters') else 2}, min_sources={args.min_sources})"
     )
 
     # ── Step 4.5: A股筛选硬过滤 ──────────────────────────────────
@@ -411,6 +446,7 @@ def main() -> None:
         cand.resonance_data = c.get("resonance")
         cand.risk_level = c.get("risk_level")
         cand.risk_alerts = c.get("risk_alerts")
+        cand.filter_paths = c.get("filter_paths", [])
         cands.append(cand)
 
     # ── Step 5: 对候选做技术分析 ─────────────────────────────────
@@ -484,6 +520,7 @@ def main() -> None:
     out_payload = {
         "date": args.date,
         "market_state": market_state_result.to_dict(),
+        "filter_mode": args.filter_mode,
         "min_score": args.min_score,
         "min_clusters": args.min_clusters if hasattr(args, 'min_clusters') else 2,
         "min_sources": args.min_sources,
