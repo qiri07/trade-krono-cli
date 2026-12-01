@@ -192,16 +192,20 @@ class VectorizedBacktestEngine:
         start_date: str,
         end_date: str,
     ) -> dict[str, pd.DataFrame]:
-        """批量加载价格数据（实际应从缓存/数据库加载）。
+        """批量加载价格数据（从 pipeline_cache.db 读取真实 K 线）。
 
         返回 {ticker: DataFrame[date, open, high, low, close, volume]}
         """
-        # 这里返回模拟数据结构，实际使用时需接入真实数据源
-        # 示例接口，实际实现需从 pipeline_cache.db 读取
+        from trade_krono_cli.cache import Cache
+
+        cache = Cache()
         price_data: dict[str, pd.DataFrame] = {}
-        for _ticker in tickers:
-            # 实际应从 KlineCache 读取
-            pass
+        for ticker in tickers:
+            df = cache.get_kline(ticker, start_date, end_date, "d", "1")
+            if df is not None and not df.empty:
+                df = df.copy()
+                df["date"] = df["timestamps"].dt.strftime("%Y-%m-%d")
+                price_data[ticker] = df
         return price_data
 
     def load_benchmark_data(self, symbol: str, start_date: str, end_date: str) -> pd.DataFrame:
@@ -225,14 +229,61 @@ class VectorizedBacktestEngine:
         """
         计算当日所有标的的交易信号。
 
+        结合 factor_clusters.build_resonance_result（基于命中来源的共振得分）
+        与 daily_analysis.analyze_stock（技术面评分）生成买入/卖出信号。
+
         返回 {ticker: {"signal": 1/0/-1, "score": 0-1, "type": SignalType, "atr": float, "stop_loss": float, "take_profit": float}}
         """
-        # 实际实现中，这里应调用现有的选股逻辑：
-        # - factor_clusters.calculate_cluster_scores
-        # - daily_analysis.analyze_stock
-        # - macd_ma_screener, double_ma_golden_cross 等
-        # 这里返回模拟结构
+        from scripts.daily_analysis import analyze_stock
+        from trade_krono_cli.factor_clusters import build_resonance_result
+
         signals: dict[str, dict] = {}
+        for ticker, df in price_data.items():
+            row = df[df["date"] == date]
+            if row.empty:
+                continue
+            close_price = float(row.iloc[0]["close"])
+
+            # 技术面分析
+            res = analyze_stock(ticker, end_date=date)
+            if res.get("status") != "ok":
+                continue
+
+            tech_score = res.get("score", 0) / 100.0
+            signal = 1 if tech_score > 0.6 else (-1 if tech_score < 0.4 else 0)
+
+            # 共振得分（基于命中来源，此处仅用 close_price 作为价格参考）
+            resonance = build_resonance_result(ticker, [], market_state="SIDEWAYS")
+            resonance_score = resonance.final_score
+
+            # 综合得分：技术面 70% + 共振 30%
+            combined_score = 0.7 * tech_score + 0.3 * resonance_score
+
+            # 计算 ATR（14 日）
+            atr = 0.0
+            if len(df) >= 14:
+                highs = df["high"].values
+                lows = df["low"].values
+                closes = df["close"].values
+                trs: list[float] = []
+                for i in range(1, len(df)):
+                    tr = max(
+                        highs[i] - lows[i],
+                        abs(highs[i] - closes[i - 1]),
+                        abs(lows[i] - closes[i - 1]),
+                    )
+                    trs.append(tr)
+                atr = float(np.mean(trs[-14:])) if trs else 0.0
+
+            signals[ticker] = {
+                "signal": signal,
+                "score": combined_score,
+                "signal_type": "trend_following",
+                "atr": atr,
+                "entry_price": close_price,
+                "stop_loss": close_price - 2.0 * atr if atr > 0 else None,
+                "take_profit": close_price + 3.0 * atr if atr > 0 else None,
+            }
         return signals
 
     def calculate_position_size(
@@ -580,11 +631,50 @@ class VectorizedBacktestEngine:
         profit_factor = abs(sum(t.pnl for t in winning_trades) / sum(t.pnl for t in losing_trades)) if losing_trades and sum(t.pnl for t in losing_trades) != 0 else float('inf')
         avg_holding = np.mean([t.holding_days for t in self.trades]) if self.trades else 0
 
-        # 基准对比（简化）
+        # 基准对比（从缓存读取的基准价格计算）
         benchmark_return = 0.0
-        alpha = annual_return - benchmark_return
         beta = 1.0
         information_ratio = 0.0
+        if self.benchmark_prices and len(self.benchmark_prices) >= 2:
+            sorted_bench_dates = sorted(self.benchmark_prices.keys())
+            bench_start = self.benchmark_prices[sorted_bench_dates[0]]
+            bench_end = self.benchmark_prices[sorted_bench_dates[-1]]
+            if bench_start > 0:
+                benchmark_return = bench_end / bench_start - 1
+                # 年化基准收益
+                bench_years = len(sorted_bench_dates) / 252
+                bench_annual = (
+                    (1 + benchmark_return) ** (1 / bench_years) - 1
+                    if bench_years > 0
+                    else 0.0
+                )
+                # Beta: cov(asset_returns, bench_returns) / var(bench_returns)
+                if len(returns) >= 2:
+                    # 构建基准日收益率（对齐到回测日期）
+                    bench_values = [
+                        self.benchmark_prices.get(s.date)
+                        for s in self.daily_snapshots
+                        if s.date in self.benchmark_prices
+                    ]
+                    if len(bench_values) >= 2:
+                        bench_arr = np.array(bench_values, dtype=float)
+                        bench_rets = np.diff(bench_arr) / bench_arr[:-1]
+                        min_len = min(len(returns), len(bench_rets))
+                        if min_len >= 2:
+                            asset_rets = returns[:min_len]
+                            bench_rets = bench_rets[:min_len]
+                            cov = float(np.cov(asset_rets, bench_rets)[0, 1])
+                            bench_var = float(np.var(bench_rets))
+                            beta = cov / bench_var if bench_var > 1e-12 else 1.0
+                            # Information ratio
+                            active_ret = asset_rets - bench_rets
+                            te = float(np.std(active_ret)) if len(active_ret) > 1 else 0.0
+                            information_ratio = (
+                                float(np.mean(active_ret)) / te * np.sqrt(252)
+                                if te > 1e-12
+                                else 0.0
+                            )
+                alpha = annual_return - bench_annual
 
         # 成本分析
         total_commission = sum(t.commission for t in self.trades)
