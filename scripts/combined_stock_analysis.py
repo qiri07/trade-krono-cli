@@ -332,8 +332,9 @@ def main() -> None:
 
     # ── Step 4: 多因子共振评分 + 风控评估 ──────────────────────────
     logger.info("\n🔬 计算多因子共振评分...")
+    # dict 结构在管道各阶段动态增补字段（code/hit_sources/resonance/final_score 等），使用 Any 表示动态键
     resonance_results: list[dict[str, Any]] = []
-    for c in cast("list[dict[str, Any]]", candidates):
+    for c in cast("list[dict[str, Any]]", candidates):  # Any：动态候选 dict
         # c is dict[str, Any] - mypy type ignore helps with inference
         result = build_resonance_result(c["code"], c["hit_sources"], market_state.value)
         c["resonance"] = result.to_dict()
@@ -369,6 +370,7 @@ def main() -> None:
     )
 
     # 传统交集过滤（独立路径，记录通过名单用于并集/交集模式）
+    # 同 resonance_results：动态字段，Any 表示运行时增补的键
     legacy_filtered: list[dict[str, Any]] = []
     if args.min_sources and args.min_sources > 0:
         legacy_filtered = legacy_intersection_filter(source_sets, args.min_sources)
@@ -415,14 +417,14 @@ def main() -> None:
         from scripts.a_stock_screen.screener import screen_a_stock_candidates
 
         meta = load_metadata_index()
-        cand_codes: list[str] = [c["code"] for c in cast("list[dict[str, Any]]", filtered)]
+        cand_codes: list[str] = [c["code"] for c in cast("list[dict[str, Any]]", filtered)]  # Any：动态候选 dict
         passed_codes, screen_details = screen_a_stock_candidates(
             cand_codes, args.date, metadata=meta
         )
         passed_set = set(passed_codes)
 
-        filtered_out: list[dict[str, Any]] = [c for c in cast("list[dict[str, Any]]", filtered) if c["code"] not in passed_set]
-        filtered = [c for c in cast("list[dict[str, Any]]", filtered) if c["code"] in passed_set]
+        filtered_out: list[dict[str, Any]] = [c for c in cast("list[dict[str, Any]]", filtered) if c["code"] not in passed_set]  # Any：动态候选 dict
+        filtered = [c for c in cast("list[dict[str, Any]]", filtered) if c["code"] in passed_set]  # Any：动态候选 dict
 
         logger.info(
             f"A股筛选：候选 {len(cand_codes)} 只，通过 {len(filtered)} 只，"
@@ -440,7 +442,7 @@ def main() -> None:
 
     # 转为 StockCandidate 对象
     cands: list[StockCandidate] = []
-    for c in cast("list[dict[str, Any]]", filtered)[:args.max_analyze]:
+    for c in cast("list[dict[str, Any]]", filtered)[:args.max_analyze]:  # Any：动态候选 dict
         sources = list(c.get("hit_sources", []))
         cand = StockCandidate(code=c["code"], sources=sources, hit_count=len(sources))
         cand.resonance_data = c.get("resonance")
