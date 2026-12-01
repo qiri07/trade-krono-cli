@@ -89,9 +89,12 @@ def _metrics(**kw) -> TickerMetrics:
         "suspension_days_30d": 0,
         "market_cap_yi": 200.0,
         "pe_ttm": 20.0,
+        "pe_percentile_5y": 20.0,
         "pb": 3.0,
         "turnover": 1.0,
         "listing_days": 1000,
+        "net_profit_3y_all_positive": True,
+        "operating_cashflow_3y_sum_positive": True,
         "reasons": [],
     }
     base.update(kw)

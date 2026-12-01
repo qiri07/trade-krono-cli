@@ -122,8 +122,8 @@ class UniverseRules:
     max_stale_calendar_days: int = MAX_STALE_CALENDAR_DAYS
     require_market_cap: bool = False
 
-    # ── 分行业财务筛选（默认关闭，启用后对前置股票池做二次细筛）─────────
-    enable_industry_screen: bool = False
+    # ── 分行业财务筛选（默认开启，对前置股票池做二次细筛）─────────────
+    enable_industry_screen: bool = True
     """是否启用分行业财务筛选（稳定盈利 / 重资产周期两套）。"""
     # 第一套：稳定盈利行业阈值
     pe_max_stable: float = 30.0
@@ -489,11 +489,11 @@ def evaluate_ticker(
     if not reasons and rules.enable_industry_screen:
         camp = _classify_industry_camp(metrics.industry)
         metrics.industry_camp = camp
-        if camp == "stable":
+        # 已知行业外的归入“未知”，按稳定盈利套筛选
+        if camp in ("stable", None):
             reasons.extend(_eval_stable_screen(metrics, rules))
         elif camp == "cycle":
             reasons.extend(_eval_cycle_screen(metrics, rules))
-        # 其他行业不做财务细筛，保留
 
     return reasons
 
@@ -1058,9 +1058,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="市值缺失时直接剔除（默认仅计数、不剔除）",
     )
     parser.add_argument(
-        "--enable-industry-screen",
-        action="store_true",
-        help="启用分行业财务筛选（稳定盈利 / 重资产周期两套）",
+        "--disable-industry-screen",
+        action="store_false",
+        dest="enable_industry_screen",
+        help="禁用分行业财务筛选（默认已启用）",
     )
     parser.add_argument(
         "--no-save", action="store_true", help="只打印结果，不写快照文件"
