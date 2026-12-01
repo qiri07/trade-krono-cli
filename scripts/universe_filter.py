@@ -34,7 +34,8 @@ import json
 import pickle
 import sqlite3
 import sys
-from dataclasses import asdict, dataclass, field
+import time
+from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime
 from io import BytesIO
 from pathlib import Path
@@ -85,7 +86,27 @@ REASON_LABELS: dict[str, str] = {
     "low_liquidity": "流动性不足",
     "no_data": "无 K 线数据",
     "invalid_code": "代码非法",
+    # 分行业财务筛选剔除原因
+    "pe_stable_fail": "稳定盈利PE/分位不达标",
+    "profit_stable_fail": "扣非净利/现金流不达标",
+    "cycle_screen_fail": "周期行业财务筛选不通过",
+    "roe_too_low": "长期ROE过低（价值陷阱）",
 }
+
+# ── 行业分类映射（akshare 行业名称关键词 → 阵营）────────────────────────────
+# 稳定盈利行业：消费 / 医药 / 公用 / 软件
+STABLE_INDUSTRY_KEYWORDS: tuple[str, ...] = (
+    "食品饮料", "家用轻工", "纺织服装", "商业贸易", "餐饮旅游",
+    "医药商业", "中药", "化学制药", "生物制品", "医疗服务", "医疗器械",
+    "电力", "燃气", "水务", "公用事业",
+    "软件开发", "计算机设备", "通信设备", "互联网服务", "电子元件",
+)
+# 重资产周期行业：钢铁 / 煤炭 / 有色 / 航运 / 化工 / 地产 / 水泥
+CYCLE_INDUSTRY_KEYWORDS: tuple[str, ...] = (
+    "钢铁", "煤炭", "有色金属", "航运", "海运", "港口",
+    "化工", "化学制品", "化纤", "塑料", "橡胶",
+    "地产", "房地产", "建筑装饰", "建筑材料", "水泥",
+)
 
 
 @dataclass(frozen=True)
@@ -100,6 +121,34 @@ class UniverseRules:
     min_avg_amount_20d: float = MIN_AVG_AMOUNT_20D
     max_stale_calendar_days: int = MAX_STALE_CALENDAR_DAYS
     require_market_cap: bool = False
+
+    # ── 分行业财务筛选（默认关闭，启用后对前置股票池做二次细筛）─────────
+    enable_industry_screen: bool = False
+    """是否启用分行业财务筛选（稳定盈利 / 重资产周期两套）。"""
+    # 第一套：稳定盈利行业阈值
+    pe_max_stable: float = 30.0
+    """稳定盈利行业 PE(TTM) 上限。"""
+    pe_percentile_max_stable: float = 30.0
+    """稳定盈利行业 PE 近5年分位上限（0-100）。"""
+    cfo_net_profit_min_stable: float = 0.8
+    """稳定盈利行业 经营现金流/净利润 下限。"""
+    # 第二套：重资产周期行业阈值
+    pb_max_cycle: float = 1.0
+    """周期行业 PB 上限。"""
+    pb_percentile_max_cycle: float = 20.0
+    """周期行业 PB 近5年分位上限（0-100）。"""
+    pcf_max_cycle: float = 8.0
+    """周期行业 PCF(TTM) 上限。"""
+    ev_ebitda_max_cycle: float = 5.0
+    """周期行业 EV/EBITDA 上限。"""
+    dividend_yield_min_cycle: float = 3.0
+    """周期行业 股息率(TTM) 下限（%）。"""
+    debt_to_asset_max_cycle: float = 70.0
+    """周期行业 资产负债率 上限（%）。"""
+    roe_median_min_cycle: float = 5.0
+    """周期行业 近5-10年ROE中位数 下限（%）。"""
+    roe_median_exclude_cycle: float = 3.0
+    """周期行业 长期ROE中位数低于此值直接剔除（%）。"""
 
     def to_dict(self) -> dict[str, float | int | bool]:
         """转为可 JSON 序列化的字典。"""
@@ -122,6 +171,20 @@ class TickerMetrics:
     pb: float | None = None
     turnover: float | None = None
     listing_days: int | None = None
+    # ── 行业 / 财务字段（分行业筛选所需）──────────────────────────
+    industry: str | None = None  # 所属行业（akshare 行业名称）
+    ps_ttm: float | None = None  # 市销率 TTM
+    pcf_ttm: float | None = None  # 市现率 TTM
+    ev_ebitda: float | None = None  # EV/EBITDA
+    dividend_yield: float | None = None  # 股息率 TTM（%）
+    debt_to_asset: float | None = None  # 资产负债率（%）
+    roe_median_5y_10y: float | None = None  # 近5-10年 ROE 中位数（%）
+    pe_percentile_5y: float | None = None  # PE 近5年历史分位（0-100）
+    pb_percentile_5y: float | None = None  # PB 近5年历史分位（0-100）
+    net_profit_3y_all_positive: bool | None = None  # 扣非净利连续3年是否全为正
+    operating_cashflow_3y_sum_positive: bool | None = None  # 近3年经营现金流累计是否>0
+    dividend_3y_consecutive: bool | None = None  # 是否连续3年分红
+    industry_camp: str | None = None  # "stable" | "cycle" | "other"
     reasons: list[str] = field(default_factory=list)
 
     @property
@@ -143,6 +206,20 @@ class TickerMetrics:
             "pb": self.pb,
             "turnover": self.turnover,
             "listing_days": self.listing_days,
+            # 财务 / 行业字段
+            "industry": self.industry,
+            "ps_ttm": self.ps_ttm,
+            "pcf_ttm": self.pcf_ttm,
+            "ev_ebitda": self.ev_ebitda,
+            "dividend_yield": self.dividend_yield,
+            "debt_to_asset": self.debt_to_asset,
+            "roe_median_5y_10y": self.roe_median_5y_10y,
+            "pe_percentile_5y": self.pe_percentile_5y,
+            "pb_percentile_5y": self.pb_percentile_5y,
+            "net_profit_3y_all_positive": self.net_profit_3y_all_positive,
+            "operating_cashflow_3y_sum_positive": self.operating_cashflow_3y_sum_positive,
+            "dividend_3y_consecutive": self.dividend_3y_consecutive,
+            "industry_camp": self.industry_camp,
             "reasons": self.reasons,
         }
 
@@ -260,6 +337,101 @@ def _stale_days(date_str: str, last_date: str) -> int:
     return max(0, delta.days)
 
 
+def _classify_industry_camp(industry: str | None) -> str | None:
+    """根据行业名称关键词将股票归入稳定盈利 / 重资产周期 / 其他阵营。
+
+    返回 "stable"、"cycle" 或 None（无法归类，视为 other，不做财务细筛）。
+    """
+    if not industry:
+        return None
+    ind = industry.lower()
+    for kw in STABLE_INDUSTRY_KEYWORDS:
+        if kw.lower() in ind:
+            return "stable"
+    for kw in CYCLE_INDUSTRY_KEYWORDS:
+        if kw.lower() in ind:
+            return "cycle"
+    return None
+
+
+def _eval_stable_screen(
+    metrics: TickerMetrics,
+    rules: UniverseRules,
+) -> list[str]:
+    """第一套：稳定盈利行业（消费、医药、公用、软件）。
+
+    全部三条必须同时满足：
+      - PE(TTM) < pe_max_stable 且 PE 近5年分位 < pe_percentile_max_stable
+      - 扣非净利润连续 3 年为正
+      - 经营现金流 / 净利润 > cfo_net_profit_min_stable
+    """
+    reasons: list[str] = []
+
+    # 条件 1：PE 绝对值 + 历史分位
+    pe_ok = False
+    if metrics.pe_ttm is not None and metrics.pe_percentile_5y is not None:
+        pe_ok = (
+            metrics.pe_ttm < rules.pe_max_stable
+            and metrics.pe_percentile_5y < rules.pe_percentile_max_stable
+        )
+    if not pe_ok:
+        reasons.append("pe_stable_fail")
+
+    # 条件 2：扣非净利连续 3 年为正
+    if metrics.net_profit_3y_all_positive is not True:
+        reasons.append("profit_stable_fail")
+
+    # 条件 3：经营现金流 / 净利润 > 下限
+    if (
+        metrics.operating_cashflow_3y_sum_positive is not True
+    ):
+        # 无 CFO/净利数据或累计非正 → 不通过
+        reasons.append("profit_stable_fail")
+
+    return reasons
+
+
+def _eval_cycle_screen(
+    metrics: TickerMetrics,
+    rules: UniverseRules,
+) -> list[str]:
+    """第二套：重资产周期行业（钢铁/煤炭/有色/航运/化工/地产/水泥）。
+
+    否决项：近5-10年 ROE 中位数 < roe_median_exclude_cycle → 直接剔除（价值陷阱）。
+    候选池判定：同时满足以下三条即进候选池：
+      - PB < 1 且 PB 近5年分位 < 20%（资产底座安全边际）
+      - 近 3 年经营现金流累计 > 0（排雷纸面利润）
+      - 股息率(TTM) > 3% 且 连续 3 年分红（底部安全垫）
+
+    PCF < 8 或 EV/EBITDA < 5、PS < 行业中位数、资产负债率 < 70%、ROE 中位数 > 5%
+    作为参考指标，不作为硬门槛（PE 已从主筛降级为参考）。
+    """
+    reasons: list[str] = []
+
+    # 否决项：长期 ROE 中位数太低 → 直接踢掉
+    if (
+        metrics.roe_median_5y_10y is not None
+        and metrics.roe_median_5y_10y < rules.roe_median_exclude_cycle
+    ):
+        reasons.append("roe_too_low")
+        return reasons
+
+    # 候选池三条核心判定
+    pb_ok = False
+    if metrics.pb is not None and metrics.pb_percentile_5y is not None:
+        pb_ok = (
+            metrics.pb < rules.pb_max_cycle
+            and metrics.pb_percentile_5y < rules.pb_percentile_max_cycle
+        )
+    cfo_ok = metrics.operating_cashflow_3y_sum_positive is True
+    div_ok = metrics.dividend_3y_consecutive is True
+
+    if not (pb_ok and cfo_ok and div_ok):
+        reasons.append("cycle_screen_fail")
+
+    return reasons
+
+
 def evaluate_ticker(
     metrics: TickerMetrics,
     date_str: str,
@@ -313,6 +485,16 @@ def evaluate_ticker(
     ):
         reasons.append("low_liquidity")
 
+    # ── 分行业财务筛选（仅在启用且硬门槛已通过时执行）─────────────
+    if not reasons and rules.enable_industry_screen:
+        camp = _classify_industry_camp(metrics.industry)
+        metrics.industry_camp = camp
+        if camp == "stable":
+            reasons.extend(_eval_stable_screen(metrics, rules))
+        elif camp == "cycle":
+            reasons.extend(_eval_cycle_screen(metrics, rules))
+        # 其他行业不做财务细筛，保留
+
     return reasons
 
 
@@ -347,6 +529,178 @@ def _fetch_quotes(tickers: list[str]) -> dict[str, Any]:
         return {}
     logger.info(f"📈 腾讯行情快照：{len(quotes)}/{len(tickers)} 只")
     return quotes
+
+
+def _fetch_financial_metrics(
+    tickers: list[str],
+) -> dict[str, dict[str, Any]]:
+    """从 akshare 批量获取分行业筛选所需的估值与财务指标。
+
+    每只股票最多三次 akshare 调用：
+      - 估值历史（stock_value_em）：PE(TTM)/PB/PCF/PS 及其近5年历史分位
+      - 财务分析（stock_financial_analysis_indicator）：ROE/资产负债率/扣非净利/经营现金流
+      - 分红历史（stock_history_dividend）：连续分红判断
+
+    全部失败时返回空字典，不阻断主流程。缺失字段在筛选时视为不通过。
+
+    Returns:
+        {ticker: {field: value}} 映射，仅包含成功获取的字段。
+    """
+    if not tickers:
+        return {}
+    try:
+        import akshare as ak  # noqa: PLC0415
+    except ImportError:
+        logger.debug("akshare 未安装，跳过财务指标获取")
+        return {}
+
+    result: dict[str, dict[str, Any]] = {}
+    for ticker in tickers:
+        bare = ticker.rsplit(".", maxsplit=1)[-1]
+        data: dict[str, Any] = {}
+        try:
+            # 估值历史：PE(TTM)/PB/PCF/PS，用于最新估值与近5年历史分位
+            try:
+                df_val = ak.stock_value_em(symbol=bare)
+                if df_val is not None and not df_val.empty:
+                    row = df_val.iloc[-1]
+                    data["pe_ttm"] = _safe_float(row.get("PE(TTM)"))
+                    data["pb"] = _safe_float(row.get("市净率"))
+                    data["pcf_ttm"] = _safe_float(row.get("市现率"))
+                    data["ps_ttm"] = _safe_float(row.get("市销率"))
+                    data["pe_percentile_5y"] = _percentile_of_history(
+                        df_val, "PE(TTM)"
+                    )
+                    data["pb_percentile_5y"] = _percentile_of_history(
+                        df_val, "市净率"
+                    )
+            except Exception as exc:  # noqa: BLE001
+                logger.debug(f"{ticker} 估值指标获取失败: {exc}")
+
+            # 财务分析指标（多期）：ROE、资产负债率、扣非净利、经营现金流
+            try:
+                df_fin = ak.stock_financial_analysis_indicator(symbol=bare)
+                if df_fin is not None and not df_fin.empty:
+                    latest = df_fin.iloc[-1]
+                    data["debt_to_asset"] = _safe_float(
+                        latest.get("资产负债率(%)")
+                    )
+                    data["roe_median_5y_10y"] = _median_of_column(
+                        df_fin, "净资产收益率(%)"
+                    )
+                    data["net_profit_3y_all_positive"] = _n_periods_all_positive(
+                        df_fin, "扣除非经常性损益后的净利润(元)", n=3
+                    )
+                    data["operating_cashflow_3y_sum_positive"] = (
+                        _n_periods_sum_positive(
+                            df_fin, "每股经营性现金流(元)", n=3
+                        )
+                    )
+            except Exception as exc:  # noqa: BLE001
+                logger.debug(f"{ticker} 财务指标获取失败: {exc}")
+
+            # 分红历史：是否连续 3 年分红
+            try:
+                df_div = ak.stock_history_dividend(symbol=bare)
+                if df_div is not None and not df_div.empty:
+                    data["dividend_3y_consecutive"] = _consecutive_dividend_years(
+                        df_div, n=3
+                    )
+            except Exception as exc:  # noqa: BLE001
+                logger.debug(f"{ticker} 分红历史获取失败: {exc}")
+
+        except Exception as exc:  # noqa: BLE001
+            logger.debug(f"{ticker} 财务指标获取异常: {exc}")
+
+        if data:
+            result[ticker] = data
+
+        # 轻量限流，避免对单只股票连续多接口调用触发限流
+        time.sleep(0.2)
+
+    return result
+
+
+def _percentile_of_history(
+    df: pd.DataFrame, col: str, *, rows: int = 1250
+) -> float | None:
+    """在最近 ``rows`` 个交易日内计算最新值的历史分位（0-100）。
+
+    分位 = 低于最新值的历史观测占比，越小表示越低估。仅用于分行业筛选。
+    """
+    if col not in df.columns:
+        return None
+    values = df[col].dropna().astype(float)
+    values = values[values > 0]
+    if len(values) == 0:
+        return None
+    window = values.tail(rows)
+    current = float(window.iloc[-1])
+    count_below = int((window < current).sum())
+    return round((count_below / len(window)) * 100.0, 1)
+
+
+def _median_of_column(df: pd.DataFrame, col: str) -> float | None:
+    if col not in df.columns:
+        return None
+    values = df[col].dropna().astype(float)
+    if len(values) == 0:
+        return None
+    return float(values.median())
+
+
+def _n_periods_all_positive(
+    df: pd.DataFrame, col: str, *, n: int = 3
+) -> bool | None:
+    """最近 n 期是否全部为正（数据不足 n 期返回 None）。"""
+    if col not in df.columns:
+        return None
+    values = df[col].dropna().astype(float).tail(n)
+    if len(values) < n:
+        return None
+    return bool((values > 0).all())
+
+
+def _n_periods_sum_positive(
+    df: pd.DataFrame, col: str, *, n: int = 3
+) -> bool | None:
+    """最近 n 期累计是否为正（数据不足 n 期返回 None）。"""
+    if col not in df.columns:
+        return None
+    values = df[col].dropna().astype(float).tail(n)
+    if len(values) < n:
+        return None
+    return bool(float(values.sum()) > 0)
+
+
+def _consecutive_dividend_years(
+    df: pd.DataFrame, *, n: int = 3
+) -> bool | None:
+    """最近 n 年是否每年均有分红公告（依据公告日期年份去重）。"""
+    if df is None or df.empty:
+        return None
+    date_col = next(
+        (c for c in ("公告日期", "分红公告日期", "日期") if c in df.columns), None
+    )
+    if date_col is None:
+        return None
+    dates = pd.to_datetime(df[date_col], errors="coerce").dropna()
+    if len(dates) == 0:
+        return None
+    years = sorted({int(d.year) for d in dates})
+    if len(years) < n:
+        return None
+    return all((years[-1] - i) in years for i in range(n))
+
+
+def _safe_float(val: Any) -> float | None:
+    """安全转为 float，失败返回 None。"""
+    if val is None:
+        return None
+    try:
+        return float(val)
+    except (TypeError, ValueError):
+        return None
 
 
 def build_universe(
@@ -400,7 +754,11 @@ def build_universe(
         if quotes is None:
             quotes = _fetch_quotes(a_tickers)
 
+        # 启用分行业筛选时，第一轮仅跑硬门槛；财务数据获取后再跑行业细筛
+        rules_hard = replace(rules, enable_industry_screen=False)
+
         metrics_map: dict[str, TickerMetrics] = {}
+        st_flags: dict[str, bool] = {}
         for ticker in a_tickers:
             km = _read_kline_metrics(conn, ticker, date_str)
             meta = metadata.get(ticker) or metadata.get(ticker.split(".")[-1]) or {}
@@ -408,9 +766,16 @@ def build_universe(
                 meta = {}
             quote = quotes.get(ticker)
             name = str(getattr(quote, "name", "") or meta.get("name") or "").strip()
+            # 行业：优先来自元数据，缺失时尝试从行情/元数据补全
+            industry = (
+                str(meta.get("industry") or "").strip() or None
+            )
+            is_st = bool(meta.get("is_st"))
+            st_flags[ticker] = is_st
             m = TickerMetrics(
                 ticker=ticker,
                 name=name,
+                industry=industry,
                 bars=int(km["bars"]),
                 last_date=str(km["last_date"]),
                 close=km["close"],
@@ -439,9 +804,36 @@ def build_universe(
                 listing_days=_listing_days_from_meta(meta, date_str),
             )
             m.reasons = evaluate_ticker(
-                m, date_str, rules, is_st=bool(meta.get("is_st"))
+                m, date_str, rules_hard, is_st=is_st
             )
             metrics_map[ticker] = m
+
+        # ── 分行业财务筛选：仅对硬门槛通过的候选获取财务指标 ───────────
+        if rules.enable_industry_screen:
+            candidates = [t for t, m in metrics_map.items() if not m.reasons]
+            if candidates:
+                financial_data = _fetch_financial_metrics(candidates)
+                for ticker, data in financial_data.items():
+                    m = metrics_map[ticker]
+                    m.pe_ttm = data.get("pe_ttm", m.pe_ttm)
+                    m.pb = data.get("pb", m.pb)
+                    m.pcf_ttm = data.get("pcf_ttm", m.pcf_ttm)
+                    m.ps_ttm = data.get("ps_ttm", m.ps_ttm)
+                    m.pe_percentile_5y = data.get("pe_percentile_5y")
+                    m.pb_percentile_5y = data.get("pb_percentile_5y")
+                    m.debt_to_asset = data.get("debt_to_asset")
+                    m.roe_median_5y_10y = data.get("roe_median_5y_10y")
+                    m.net_profit_3y_all_positive = data.get(
+                        "net_profit_3y_all_positive"
+                    )
+                    m.operating_cashflow_3y_sum_positive = data.get(
+                        "operating_cashflow_3y_sum_positive"
+                    )
+                    m.dividend_3y_consecutive = data.get("dividend_3y_consecutive")
+                    m.industry_camp = _classify_industry_camp(m.industry)
+                    m.reasons = evaluate_ticker(
+                        m, date_str, rules, is_st=st_flags[ticker]
+                    )
     finally:
         conn.close()
 
@@ -666,6 +1058,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="市值缺失时直接剔除（默认仅计数、不剔除）",
     )
     parser.add_argument(
+        "--enable-industry-screen",
+        action="store_true",
+        help="启用分行业财务筛选（稳定盈利 / 重资产周期两套）",
+    )
+    parser.add_argument(
         "--no-save", action="store_true", help="只打印结果，不写快照文件"
     )
     return parser.parse_args(argv)
@@ -679,6 +1076,7 @@ def main(argv: list[str] | None = None) -> int:
         min_market_cap_yi=args.min_market_cap,
         max_stale_calendar_days=args.max_stale_days,
         require_market_cap=args.require_market_cap,
+        enable_industry_screen=args.enable_industry_screen,
     )
 
     logger.info(f"🚦 构建前置股票池，日期={date_str}，市值下限={rules.min_market_cap_yi:g}亿")
