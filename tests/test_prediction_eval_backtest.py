@@ -5,7 +5,10 @@ from __future__ import annotations
 from unittest.mock import patch
 
 from trade_krono_cli.eval_data import EvalRecord
-from trade_krono_cli.prediction_eval_backtest import run_backtest
+from trade_krono_cli.prediction_eval_backtest import (
+    _get_price_from_cache,
+    run_backtest,
+)
 
 
 def _make_record(
@@ -45,13 +48,11 @@ class TestRunBacktest:
         """单条记录应正常执行回测。"""
         records = [_make_record()]
 
-        with patch("trade_krono_cli.prediction_eval._get_close_price") as mock_price:
+        with patch("trade_krono_cli.prediction_eval_backtest._get_price_from_cache") as mock_price:
             mock_price.return_value = 100.0
             result = run_backtest(records)
 
         assert result is not None
-        # 回测引擎应被调用
-
         assert hasattr(result, "n_trades")
 
     def test_multiple_records_runs_backtest(self) -> None:
@@ -61,7 +62,7 @@ class TestRunBacktest:
             _make_record(ticker="sz.000001", eval_date="2026-08-15", horizon_days=10),
         ]
 
-        with patch("trade_krono_cli.prediction_eval._get_close_price") as mock_price:
+        with patch("trade_krono_cli.prediction_eval_backtest._get_price_from_cache") as mock_price:
             mock_price.return_value = 50.0
             result = run_backtest(records)
 
@@ -73,7 +74,7 @@ class TestRunBacktest:
             _make_record(ticker="sh.600519", eval_date="2026-08-14", horizon_days=5),
         ]
 
-        with patch("trade_krono_cli.prediction_eval._get_close_price") as mock_price:
+        with patch("trade_krono_cli.prediction_eval_backtest._get_price_from_cache") as mock_price:
             # 第一次调用返回 None（5日），第二次也返回 None
             mock_price.side_effect = [None, None]
             result = run_backtest(records, fixed_horizon=5)
@@ -86,7 +87,7 @@ class TestRunBacktest:
         """所有价格为 None 时应返回空结果。"""
         records = [_make_record()]
 
-        with patch("trade_krono_cli.prediction_eval._get_close_price") as mock_price:
+        with patch("trade_krono_cli.prediction_eval_backtest._get_price_from_cache") as mock_price:
             mock_price.return_value = None
             result = run_backtest(records)
 
@@ -96,7 +97,7 @@ class TestRunBacktest:
         """固定 horizon 模式应正常工作。"""
         records = [_make_record(horizon_days=5)]
 
-        with patch("trade_krono_cli.prediction_eval._get_close_price") as mock_price:
+        with patch("trade_krono_cli.prediction_eval_backtest._get_price_from_cache") as mock_price:
             mock_price.return_value = 100.0
             result = run_backtest(records, rebal_mode="fixed_horizon", fixed_horizon=5)
 
@@ -106,7 +107,7 @@ class TestRunBacktest:
         """日频再平衡模式应正常工作。"""
         records = [_make_record(horizon_days=5)]
 
-        with patch("trade_krono_cli.prediction_eval._get_close_price") as mock_price:
+        with patch("trade_krono_cli.prediction_eval_backtest._get_price_from_cache") as mock_price:
             mock_price.return_value = 100.0
             result = run_backtest(records, rebal_mode="daily")
 
@@ -120,7 +121,7 @@ class TestRunBacktestEdgeCases:
         """涨停买入限制应影响回测结果。"""
         records = [_make_record(entry_blocked=True)]
 
-        with patch("trade_krono_cli.prediction_eval._get_close_price") as mock_price:
+        with patch("trade_krono_cli.prediction_eval_backtest._get_price_from_cache") as mock_price:
             mock_price.return_value = 100.0
             result = run_backtest(records)
 
@@ -130,7 +131,7 @@ class TestRunBacktestEdgeCases:
         """跌停卖出限制应影响回测结果。"""
         records = [_make_record(exit_blocked=True)]
 
-        with patch("trade_krono_cli.prediction_eval._get_close_price") as mock_price:
+        with patch("trade_krono_cli.prediction_eval_backtest._get_price_from_cache") as mock_price:
             mock_price.return_value = 100.0
             result = run_backtest(records)
 
@@ -144,7 +145,7 @@ class TestRunBacktestEdgeCases:
             _make_record(horizon_days=20),
         ]
 
-        with patch("trade_krono_cli.prediction_eval._get_close_price") as mock_price:
+        with patch("trade_krono_cli.prediction_eval_backtest._get_price_from_cache") as mock_price:
             mock_price.return_value = 100.0
             result = run_backtest(records, fixed_horizon=5)
 
@@ -154,8 +155,45 @@ class TestRunBacktestEdgeCases:
         """自定义 fixed_horizon 参数应生效。"""
         records = [_make_record(horizon_days=5)]
 
-        with patch("trade_krono_cli.prediction_eval._get_close_price") as mock_price:
+        with patch("trade_krono_cli.prediction_eval_backtest._get_price_from_cache") as mock_price:
             mock_price.return_value = 100.0
             result = run_backtest(records, fixed_horizon=10)
 
         assert result is not None
+
+
+class TestPriceMissing:
+    """价格缺失时的降级行为测试。"""
+
+    def test_entry_price_none_returns_empty(self) -> None:
+        """入场价为 None 时应返回空结果（无法建仓）。"""
+        records = [_make_record()]
+
+        with patch("trade_krono_cli.prediction_eval_backtest._get_price_from_cache") as mock_price:
+            mock_price.return_value = None
+            result = run_backtest(records)
+
+        assert result.n_trades == 0
+
+    def test_exit_price_none_returns_empty(self) -> None:
+        """出场价为 None 时应返回空结果（无法平仓）。"""
+        records = [_make_record()]
+
+        def _price_side_effect(ticker: str, date_str: str) -> float | None:
+            # 入场日期返回正常价格，出场日期返回 None
+            if date_str == "2026-08-14":
+                return 100.0
+            return None
+
+        with patch(
+            "trade_krono_cli.prediction_eval_backtest._get_price_from_cache",
+            side_effect=_price_side_effect,
+        ):
+            result = run_backtest(records, fixed_horizon=5)
+
+        assert result.n_trades == 0
+
+    def test_get_price_from_cache_missing_db_returns_none(self) -> None:
+        """_get_price_from_cache 在 DB 不存在时应返回 None。"""
+        result = _get_price_from_cache("sh.999999", "2026-01-01")
+        assert result is None
