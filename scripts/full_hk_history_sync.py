@@ -39,6 +39,7 @@ from scripts._utils import expected_trading_day, get_cache_db_path, get_sqlite_c
 from trade_krono_cli.cache.kline import _compute_data_hash
 from trade_krono_cli.cli_commands.core import _load_env
 from trade_krono_cli.data_providers.factory import get_data_factory
+from trade_krono_cli.kline_quality import repair_kline
 
 CACHE_DB = get_cache_db_path()
 START_DATE = "2020-01-01"
@@ -151,7 +152,17 @@ def _normalize_df(df: pd.DataFrame, ticker: str) -> pd.DataFrame | None:
     df = df.copy()
     df["timestamps"] = pd.to_datetime(df["timestamps"])
     df = df.sort_values("timestamps").drop_duplicates(subset=["timestamps"], keep="last")
-    return df.reset_index(drop=True)
+    df = df.reset_index(drop=True)
+    # 入库前清洗复权口径混入（港股同样存在停牌占位符/后复权段混入）。
+    repaired, report = repair_kline(df, ticker)
+    if repaired is not None:
+        if report.changed:
+            logger.info(
+                f"🔧 {ticker} 港股 K 线入库清洗：删除占位符 "
+                f"{report.removed_flat_rows} 行，重标定 {report.rescaled_rows} 行"
+            )
+        return repaired
+    return df
 
 
 def fetch_and_store_hk(

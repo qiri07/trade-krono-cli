@@ -19,6 +19,7 @@ from trade_krono_cli.cache.base import (
     KLINE_HISTORICAL_TTL,
     Cache,
 )
+from trade_krono_cli.kline_quality import audit_kline, repair_kline
 
 # 数据完整性协议版本前缀（写入时拼接到数据头部，读取时验证）
 _CACHE_FMT_VERSION = b"TKC1"
@@ -161,7 +162,14 @@ class KlineCache:
         )
         # 裁剪到请求的日期范围
         mask = (merged["timestamps"] >= start) & (merged["timestamps"] <= end)
-        return merged.loc[mask].reset_index(drop=True)
+        result = merged.loc[mask].reset_index(drop=True)
+        # 清洗复权口径混入（停牌占位符 / 整段后复权价）。不同段前复权基准不一致
+        # 会在边界制造 50% 以上的假跳变，使价格分位、波动率、突破判定全部失真。
+        # 仅对前复权（adjustflag="1"）生效：不复权数据允许真实除权跳空。
+        if adjustflag == "1":
+            repaired, _ = repair_kline(result, ticker)
+            return repaired
+        return result
 
     def set_kline(
         self,
@@ -184,6 +192,32 @@ class KlineCache:
                 .reset_index(drop=True)
             )
             logger.warning(f"⚠️  {ticker} 写入前去重：{before} → {len(df)} 行（同日期重复记录）")
+
+        # ── 入库前清洗 + 体检 ──────────────────────────────────────────
+        # 合并分片是复权口径混入的主要入口；不看门就写会让脏数据固化，
+        # 污染所有下游的价格分位/波动率/突破判定。
+        # 仅前复权（adjustflag="1"）做重标定：不复权数据允许真实除权跳空。
+        if adjustflag == "1":
+            repaired, repair_report = repair_kline(df, ticker)
+            if repaired is not None:
+                df = repaired
+            if repair_report.changed:
+                logger.debug(
+                    f"{ticker} 入库前修复复权污染：删除占位符 "
+                    f"{repair_report.removed_flat_rows} 行，重标定 "
+                    f"{repair_report.rescaled_rows} 行"
+                )
+            # 修复后仍异常（如减法复权、数据源坏行）时明确告警，不静默入库。
+            incoming_audit = audit_kline(df, ticker)
+            if incoming_audit.severe:
+                logger.warning(
+                    f"⚠️  {ticker} K 线入库体检异常（{incoming_audit.describe()}），"
+                    f"数据仍写入但已标记，请运行 scripts/repair_kline_cache.py 复核"
+                )
+            if not df.empty and "timestamps" in df.columns:
+                start = df["timestamps"].min().strftime("%Y-%m-%d")
+                end = df["timestamps"].max().strftime("%Y-%m-%d")
+
         buf = BytesIO()
         df.to_pickle(buf)
         buf.seek(0)
@@ -291,6 +325,23 @@ class KlineCache:
             if merged.empty or pd.isna(merged["timestamps"].min()):
                 logger.error(f"❌ 合并后无有效数据（timestamps 为空），跳过写入 ticker={ticker}")
                 return
+            # 合并是多源/多时点复权口径混入的入口：写入前统一重标定，
+            # 避免脏数据固化到缓存并被所有下游筛选复用。
+            if adjustflag == "1":
+                repaired, repair_report = repair_kline(merged, ticker)
+                if repaired is not None:
+                    merged = repaired
+                if repair_report.changed:
+                    logger.debug(
+                        f"{ticker} 写入前修复复权污染：删除占位符 "
+                        f"{repair_report.removed_flat_rows} 行，重标定 "
+                        f"{repair_report.rescaled_rows} 行"
+                    )
+                merged_audit = audit_kline(merged, ticker)
+                if merged_audit.severe:
+                    logger.warning(
+                        f"⚠️  {ticker} 合并后 K 线体检仍异常（{merged_audit.describe()}）"
+                    )
             merged_buf = BytesIO()
             merged.to_pickle(merged_buf)
             merged_buf.seek(0)

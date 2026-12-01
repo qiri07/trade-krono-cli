@@ -50,6 +50,7 @@ from scripts._utils import (
 from scripts.daily_analysis import ai_verify
 from scripts.feishu_utils import load_config, send_notification
 from scripts.universe_filter import apply_universe_filter
+from trade_krono_cli.kline_quality import repair_kline_df
 
 # ── 路径常量 ─────────────────────────────────────────────────────────────────
 
@@ -248,6 +249,10 @@ def _compute_macd_for_ticker(ticker: str, db_path: Path) -> dict[str, Any] | Non
 
     if not isinstance(df, pd.DataFrame):
         return None
+    # 使用前清洗复权口径混入，避免假高低点扭曲均线/分位/波动率。
+    repaired = repair_kline_df(df, ticker)
+    if repaired is not None:
+        df = repaired
     if df.empty or len(df) < 50:
         return None
 

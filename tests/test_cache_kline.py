@@ -150,3 +150,123 @@ class TestKlineCacheEdgeCases:
         out = kline.get_kline("sh.600519", "2026-08-01", "2026-08-05", "d")
         assert out is None
         cache.close()
+
+
+def _make_segment_frames() -> tuple[pd.DataFrame, pd.DataFrame]:
+    """构造「主段 + 被放大 4 倍的一段」，模拟增量抓取混入另一套复权口径。"""
+    main = pd.DataFrame(
+        {
+            "timestamps": pd.date_range("2026-01-01", periods=120, freq="B"),
+            "open": [10.0] * 120,
+            "high": [10.2] * 120,
+            "low": [9.8] * 120,
+            "close": [10.0] * 120,
+            "volume": [1e6] * 120,
+            "amount": [1e7] * 120,
+        }
+    )
+    tail = pd.DataFrame(
+        {
+            "timestamps": pd.date_range("2026-06-17", periods=10, freq="B"),
+            "open": [40.0] * 10,
+            "high": [40.8] * 10,
+            "low": [39.2] * 10,
+            "close": [40.0] * 10,
+            "volume": [1e6] * 10,
+            "amount": [4e7] * 10,
+        }
+    )
+    return main, tail
+
+
+class TestKlineIngestGuard:
+    """入库/读取环节的复权污染防控（防止脏数据固化后污染所有下游筛选）。"""
+
+    def test_set_kline_rescales_mismatched_segment(self) -> None:
+        cache = _make_cache()
+        kline = KlineCache(cache)
+        main, tail = _make_segment_frames()
+
+        start, end = main["timestamps"].iloc[0], tail["timestamps"].iloc[-1]
+        kline.set_kline(
+            "sh.600233",
+            start.strftime("%Y-%m-%d"),
+            end.strftime("%Y-%m-%d"),
+            "d",
+            pd.concat([main, tail], ignore_index=True),
+            ttl=86400.0,
+        )
+
+        out = kline.get_kline(
+            "sh.600233",
+            start.strftime("%Y-%m-%d"),
+            end.strftime("%Y-%m-%d"),
+            "d",
+            "1",
+        )
+        assert out is not None
+        # 尾部 10 行被归一到主段口径（约 10），不再出现 40 的假高价
+        assert float(out["close"].max()) < 11.0
+        ratio = (out["close"] / out["close"].shift(1)).dropna()
+        assert float((ratio - 1.0).abs().max()) < 0.5
+        cache.close()
+
+    def test_set_kline_drops_flat_placeholders(self) -> None:
+        cache = _make_cache()
+        kline = KlineCache(cache)
+        df = _make_segment_frames()[0].head(80).reset_index(drop=True)
+        # 插入 2 行停牌占位符：零成交且 O=H=L=C，价格是正常值的 4 倍
+        placeholder = pd.DataFrame(
+            {
+                "timestamps": pd.to_datetime(["2026-05-04", "2026-05-05"]),
+                "open": [40.0, 40.0],
+                "high": [40.0, 40.0],
+                "low": [40.0, 40.0],
+                "close": [40.0, 40.0],
+                "volume": [0.0, 0.0],
+                "amount": [0.0, 0.0],
+            }
+        )
+        merged = pd.concat([df.iloc[:40], placeholder, df.iloc[40:]], ignore_index=True)
+
+        kline.set_kline("sh.600323", "2026-01-01", "2026-05-05", "d", merged, ttl=86400.0)
+
+        out = kline.get_kline("sh.600323", "2026-01-01", "2026-05-06", "d", "1")
+        assert out is not None
+        assert float(out["close"].max()) < 11.0
+        cache.close()
+
+    def test_get_kline_repairs_legacy_dirty_rows(self) -> None:
+        """历史脏数据（直接写库、绕过 set_kline）在读取时也会被清洗。"""
+        cache = _make_cache()
+        kline = KlineCache(cache)
+        main, tail = _make_segment_frames()
+        dirty = pd.concat([main, tail], ignore_index=True)
+
+        from io import BytesIO
+
+        buf = BytesIO()
+        dirty.to_pickle(buf)
+        cache._transaction(
+            lambda conn: conn.execute(
+                "INSERT OR REPLACE INTO kline_cache "
+                "(ticker, start, end, freq, adjustflag, ttl, data, data_hash, created) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    "sh.600028",
+                    "2026-01-01",
+                    "2026-06-30",
+                    "d",
+                    "1",
+                    86400.0,
+                    buf.getvalue(),
+                    None,
+                    __import__("time").time(),
+                ),
+            )
+        )
+
+        out = kline.get_kline("sh.600028", "2026-01-01", "2026-06-30", "d", "1")
+        assert out is not None
+        assert float(out["close"].max()) < 11.0
+        cache.close()

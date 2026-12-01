@@ -31,6 +31,7 @@ from scripts._utils import (
     normalize_ticker_key,
     strip_ticker_prefix,
 )
+from trade_krono_cli.kline_quality import repair_kline
 
 BUFFETT_CACHE_DB = Path("outputs/cache/buffett_cache.db")
 
@@ -194,7 +195,15 @@ def _load_kline_to_date(
     df[ts_col] = pd.to_datetime(df[ts_col])
     df = df.sort_values(ts_col).reset_index(drop=True)
     df = df.loc[df[ts_col] <= pd.Timestamp(date_str)]
-    return df
+    # 清洗复权口径混入：停牌占位符 + 整段后复权价都会制造假历史高低点，
+    # 使 3 年分位/20 日波动率失真（见 trade_krono_cli/kline_quality.py）。
+    repaired, report = repair_kline(df, ticker)
+    if report.changed:
+        logger.debug(
+            f"{ticker} K 线清洗：删除占位符 {report.removed_flat_rows} 行，"
+            f"重标定 {report.rescaled_rows} 行（{report.basis_breaks} 处跳变）"
+        )
+    return repaired
 
 
 def _eval_cond1_history_low(

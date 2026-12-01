@@ -3,13 +3,18 @@
 
 from __future__ import annotations
 
+import sys
 from datetime import datetime
 from io import BytesIO
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import pandas as pd
 from loguru import logger
 
 from scripts._utils import CACHE_DB, get_sqlite_conn  # noqa: E402
+from trade_krono_cli.kline_quality import audit_kline  # noqa: E402
 
 BACKUP_DIR = CACHE_DB.parent / "backups"
 
@@ -36,7 +41,7 @@ def decode_data(raw: bytes) -> tuple[int, str, str]:
         return -1, "", ""
 
 
-def main(full_decode: bool = False) -> None:
+def main(full_decode: bool = False, quality: bool = True) -> None:
     conn = get_sqlite_conn(CACHE_DB)
     cur = conn.cursor()
     logger.info("📊 数据完整性检查报告")
@@ -256,7 +261,53 @@ def main(full_decode: bool = False) -> None:
         logger.info(f"  解码成功: {valid}/20, 失败: {invalid}/20")
         logger.info("")
 
-    # ── 12. 总结 ─────────────────────────────────────────────
+    # ── 12. K 线复权污染体检 ─────────────────────────────────
+    quality_jump = 0
+    quality_nonpos = 0
+    quality_flat = 0
+    quality_dup = 0
+    quality_samples: list[str] = []
+    if quality:
+        logger.info("【12. K 线复权污染体检】")
+        logger.info("  判据：单日跳变>50% / 非正价格 / 零成交平线占位 / 重复交易日")
+        # 只体检前复权（adjustflag='1'）：不复权序列含真实除权跳空，不适用跳变判据。
+        cur.execute("SELECT ticker, data FROM kline_cache WHERE adjustflag='1' ORDER BY ticker")
+        quality_rows = cur.fetchall()
+        for index, (ticker, raw) in enumerate(quality_rows, start=1):
+            try:
+                frame = pd.read_pickle(BytesIO(raw))
+            except (OSError, ValueError, EOFError) as exc:
+                logger.debug(f"  {ticker} 体检解码失败: {exc}")
+                continue
+            result = audit_kline(frame, ticker)
+            if result.jump_count:
+                quality_jump += 1
+            if result.non_positive_prices:
+                quality_nonpos += 1
+            if result.flat_placeholder_rows:
+                quality_flat += 1
+            if result.duplicate_timestamps:
+                quality_dup += 1
+            if result.severe and len(quality_samples) < 10:
+                quality_samples.append(f"{ticker}({result.describe()})")
+            if index % 2000 == 0:
+                logger.info(f"  已体检 {index}/{len(quality_rows)} …")
+
+        logger.info(f"  ❌ 复权跳变:       {quality_jump} 只")
+        logger.info(f"  ❌ 非正价格:       {quality_nonpos} 只")
+        logger.info(f"  ⚠️  零成交平线行:   {quality_flat} 只")
+        logger.info(f"  ❌ 重复交易日:     {quality_dup} 只")
+        if quality_samples:
+            logger.info(f"  异常样例: {'; '.join(quality_samples)}")
+        if quality_jump or quality_nonpos:
+            logger.info(
+                "  修复方式: uv run python scripts/repair_kline_cache.py --apply"
+            )
+        else:
+            logger.info("  ✅ 未发现价格类污染")
+        logger.info("")
+
+    # ── 13. 总结 ─────────────────────────────────────────────
     logger.info("=" * 65)
     issues: list[str] = []
     warnings: list[str] = []
@@ -273,6 +324,14 @@ def main(full_decode: bool = False) -> None:
         issues.append(f"解码失败 {invalid}/20 只抽样")
     if full_decode and invalid_all > 0:
         issues.append(f"全量解码失败 {invalid_all}/{len(all_rows)} 只")
+    if quality_jump > 0:
+        issues.append(f"复权基准跳变 {quality_jump} 只")
+    if quality_nonpos > 0:
+        issues.append(f"非正价格 {quality_nonpos} 只")
+    if quality_dup > 0:
+        issues.append(f"重复交易日 {quality_dup} 只")
+    if quality_flat > 0:
+        warnings.append(f"零成交平线占位 {quality_flat} 只")
 
     if has_2020 < total_tickers * 0.6:
         warnings.append(f"2020年数据覆盖仅 {has_2020 * 100 / total_tickers:.1f}%（新股多属正常）")
@@ -299,5 +358,10 @@ if __name__ == "__main__":
         action="store_true",
         help="对全部标的做解码验证（默认仅抽样20只）",
     )
+    parser.add_argument(
+        "--skip-quality",
+        action="store_true",
+        help="跳过复权污染体检（全量扫描，约 1 分钟）",
+    )
     args = parser.parse_args()
-    main(full_decode=args.full_decode)
+    main(full_decode=args.full_decode, quality=not args.skip_quality)

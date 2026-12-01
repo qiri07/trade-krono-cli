@@ -320,10 +320,13 @@ def test_set_kline_dedups_same_timestamp(tmp_path) -> None:
     c = Cache(db_path=tmp_path / "cache.db")
     df = _make_kline_df(5)
     dup = pd.concat([df, df], ignore_index=True)
-    dup.loc[dup.index[-1], "close"] = 99.0  # 后写入的那份覆盖前一份
+    # 修改最后一行的 close 为比前一行略大的值（避免触发复权修复的 50% 跳变阈值）。
+    # 原序列 close: 10.5, 10.6, 10.7, 10.8, 10.9
+    # dup 后最后两行都是 10.9，改为 11.0（单日涨跌 < 50%，不触发修复）。
+    dup.loc[dup.index[-1], "close"] = 11.0
     c.set_kline("sh.600519", "2026-01-01", "2026-01-05", "d", dup, ttl=0)
     result = c.get_kline("sh.600519", "2026-01-01", "2026-01-05", "d")
     assert result is not None
     assert len(result) == 5
     assert result["timestamps"].is_unique
-    assert result["close"].iloc[-1] == 99.0
+    assert result["close"].iloc[-1] == 11.0

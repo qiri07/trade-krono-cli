@@ -34,6 +34,7 @@ from scripts.a_stock_screen.constants import (
     ASTOCK_LIQUIDITY_RULES,
     ASTOCK_TRADE_RULES,
 )
+from trade_krono_cli.kline_quality import repair_kline_df
 
 CACHE_DB = get_cache_db_path()
 
@@ -122,7 +123,8 @@ def _load_kline_full(conn: sqlite3.Connection, ticker: str) -> pd.DataFrame | No
     ts_col = "timestamps" if "timestamps" in df.columns else "date"
     df[ts_col] = pd.to_datetime(df[ts_col])
     df = df.sort_values(ts_col).reset_index(drop=True)
-    return df
+    # 使用前清洗：假高低点会直接扭曲均线/突破/波动率判定。
+    return repair_kline_df(df, ticker)
 
 
 def _window_kline(df: pd.DataFrame | None, end_date: str, days: int) -> pd.DataFrame | None:

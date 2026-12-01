@@ -2,8 +2,8 @@
 """scripts.flow_steps — 流程 step 注册表（从 flow_runner.py 拆出）。
 
 职责：
-  · 定义全部 22 个流程 step（backup/check/sync/sync_etf/metadata/universe/
-    buffett/resonance/multi_head/whitelist/double_ma/macd_ma/czsc/intraday/
+  · 定义全部 23 个流程 step（backup/check/sync/kline_repair/sync_etf/metadata/
+    universe/buffett/resonance/multi_head/whitelist/double_ma/macd_ma/czsc/intraday/
     sixdim/fivemust/sync_hk/metadata_hk/hk_screen/combined/export/export_obsidian）
   · 依赖 env flag（PUSH_FLAG/NO_SYNC/SKIP_HK 等）决定 step 是否默认启用
   · 依赖 expected_trading_day() 动态计算今日日期
@@ -108,15 +108,26 @@ STEPS: list[Step] = [
         description="ETF K 线同步（etf_history_sync.py，增量）——默认禁用，需 --enable sync_etf 显式开启",
         command=["uv", "run", "python", "scripts/etf_history_sync.py"],
         enabled_by_default=False,
-        depends_on=["sync"],
+        depends_on=["sync", "kline_repair"],
         timeout=7200,
+    ),
+    Step(
+        name="kline_repair",
+        description=(
+            "K 线复权污染修复（repair_kline_cache.py --apply）："
+            "删除停牌占位符、统一各段复权基准，修完再给下游使用"
+        ),
+        command=["uv", "run", "python", "scripts/repair_kline_cache.py", "--apply"],
+        enabled_by_default=not NO_SYNC,
+        depends_on=["sync"],
+        timeout=3600,
     ),
     Step(
         name="metadata",
         description="参考数据 TTL 刷新（fetch_reference_data.py）",
         command=["uv", "run", "python", "scripts/fetch_reference_data.py"],
         enabled_by_default=not NO_SYNC,
-        depends_on=["sync"],
+        depends_on=["sync", "kline_repair"],
     ),
     Step(
         name="universe",

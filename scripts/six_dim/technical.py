@@ -14,6 +14,7 @@ import pandas as pd
 from loguru import logger
 
 from scripts.six_dim.constants import POSITION_WINDOW_DAYS
+from trade_krono_cli.kline_quality import repair_kline_df
 
 
 def _compute_technicals(df: pd.DataFrame) -> dict[str, float] | None:
@@ -134,6 +135,10 @@ def load_technicals(
             if asof:
                 df = df[df["timestamps"] <= pd.Timestamp(asof)]
             if df.empty:
+                return code, None
+            # 使用前清洗，避免复权口径混入制造假高低点、扭曲位置/趋势维度。
+            df = repair_kline_df(df, ticker)
+            if df is None or df.empty:
                 return code, None
             return code, _compute_technicals(df.reset_index(drop=True))
         except (sqlite3.Error, OSError, ValueError, KeyError):

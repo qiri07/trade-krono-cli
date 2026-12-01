@@ -15,6 +15,7 @@ from scripts._utils import get_sqlite_conn
 from scripts.daily_analysis.whitelist import _get_cache_db
 from trade_krono_cli.cache import get_cache
 from trade_krono_cli.data_providers import get_data_factory
+from trade_krono_cli.kline_quality import repair_kline_df
 
 
 def get_kline(ticker: str, start: str | None = None, end: str | None = None) -> pd.DataFrame | None:
@@ -53,7 +54,8 @@ def get_kline(ticker: str, start: str | None = None, end: str | None = None) -> 
     except Exception as e:
         logger.warning(f"{ticker} 数据读取失败: {e}")
         return None
-    return df
+    # 使用前清洗复权口径混入，避免假高低点污染均线/分位判定。
+    return repair_kline_df(df, ticker)
 
 
 def _fetch_and_save_kline(ticker: str, end_date: str) -> pd.DataFrame | None:

@@ -53,6 +53,7 @@ from scripts._utils.launch_signals import (
 )
 from scripts.feishu_utils import push_feishu
 from trade_krono_cli.config import get_settings
+from trade_krono_cli.kline_quality import repair_kline_df
 
 
 def _load_kline_from_cache(ticker: str, db_path: Path) -> pd.DataFrame | None:
@@ -100,7 +101,8 @@ def _load_kline_from_cache(ticker: str, db_path: Path) -> pd.DataFrame | None:
     required = {"close", "high", "low", "volume"}
     if not required.issubset(set(df.columns)):
         return None
-    return df
+    # 使用前清洗复权口径混入，避免假高低点触发/淹没启动信号。
+    return repair_kline_df(df, ticker)
 
 
 def _ticker_to_code6(ticker: str) -> str:

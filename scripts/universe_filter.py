@@ -55,6 +55,7 @@ from scripts._utils import (
     load_metadata_index,
     market_key,
 )
+from trade_krono_cli.kline_quality import repair_kline_df
 
 # ── 文件命名 ────────────────────────────────────────────────────────────────
 UNIVERSE_FILE_PREFIX = "universe_"
@@ -243,7 +244,11 @@ def _normalize_kline(df: pd.DataFrame) -> pd.DataFrame | None:
     df = df.sort_values(ts_col).reset_index(drop=True)
     if ts_col != "timestamps":
         df = df.rename(columns={ts_col: "timestamps"})
-    return df
+    # 使用前清洗：脏 K 线会直接扭曲停牌天数/低价/波动率等硬门槛判定。
+    repaired = repair_kline_df(df)
+    if repaired is None or repaired.empty:
+        return None
+    return repaired
 
 
 def compute_kline_metrics(

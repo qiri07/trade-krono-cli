@@ -85,8 +85,9 @@ class TestFetchAndStoreIncremental:
 
     def test_overlapping_rows_are_deduplicated(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """Provider 返回重叠区间时按 timestamps 去重，保留新值。"""
+        # 使用不触发复权修复（<50% 跳变）的值：old=11.0 -> new=11.1（涨幅 ~1%）
         old = make_df(["2026-11-20", "2026-11-21"], [10.0, 11.0])
-        new = make_df(["2026-11-21", "2026-11-22"], [99.0, 12.0])
+        new = make_df(["2026-11-21", "2026-11-22"], [11.1, 12.0])
         monkeypatch.setattr(sync, "_load_cached_df", lambda ticker: old)
         written: list[pd.DataFrame] = []
         monkeypatch.setattr(sync, "_write_df", lambda ticker, df: written.append(df))
@@ -106,7 +107,7 @@ class TestFetchAndStoreIncremental:
             "2026-11-21",
             "2026-11-22",
         ]
-        assert result.iloc[1]["close"] == 99.0  # 新数据覆盖旧值
+        assert result.iloc[1]["close"] == 11.1  # 新数据覆盖旧值
 
     def test_already_up_to_date_skips_fetch(self) -> None:
         factory = FakeFactory(FakeResult(make_df([], [])))

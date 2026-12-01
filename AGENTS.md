@@ -30,6 +30,8 @@ uv run python scripts/etf_history_sync.py                      # ETF 数据同�
 uv run python scripts/fetch_reference_data.py                  # 股票参数刷新
 uv run python scripts/double_ma_golden_cross.py                # 双均线金叉筛选
 uv run python scripts/check_data_integrity.py                  # 数据完整性检查
+uv run python scripts/repair_kline_cache.py                    # K 线复权污染体检（dry-run）
+uv run python scripts/repair_kline_cache.py --apply            # 修复并写回 K 线缓存
 uv run python scripts/backup_cache.py                          # 数据库备份
 uv run ruff check .                    # 代码检查
 uv run ruff check --fix .              # 代码检查 + 自动修复
