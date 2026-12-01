@@ -192,12 +192,21 @@ def analyze_periods(
     start_date = values.index[0]
     end_date = values.index[-1]
 
-    # 定义分析区间（沿用 configs 中的常见区间）
+    # 自适应分期：按回测区间等分为 4 段，并加入全程统计
+    total_days = (end_date - start_date).days
+    if total_days <= 0:
+        return {}
+    segment_days = max(total_days // 4, 1)
+    segment_starts = [start_date + pd.Timedelta(days=i * segment_days) for i in range(4)]
+    segment_ends = [
+        min(segment_starts[i + 1] - pd.Timedelta(days=1), end_date) if i < 3 else end_date
+        for i in range(4)
+    ]
     period_ranges: list[tuple[str, str, str]] = [
-        ("Y1", "2025-01-01", "2025-12-31"),
-        ("Y2", "2026-01-01", "2026-12-31"),
-        ("H1_2026", "2026-01-01", "2026-06-30"),
-        ("H2_2026", "2026-07-01", "2026-12-31"),
+        ("全程", str(start_date.date()), str(end_date.date())),
+    ] + [
+        (f"第{i+1}段", str(segment_starts[i].date()), str(segment_ends[i].date()))
+        for i in range(4)
     ]
 
     for label, start_str, end_str in period_ranges:
