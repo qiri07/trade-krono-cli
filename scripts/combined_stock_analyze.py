@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta
 
 from loguru import logger
@@ -21,21 +22,55 @@ from scripts.daily_analysis import analyze_stock
 from trade_krono_cli.eval_data import EvalRecord
 from trade_krono_cli.research_db import ResearchDatabase
 
+# 技术分析为 I/O 密集（缓存读取 + fuyao/akshare 网络调用），线程池并行收益显著
+TA_ANALYZE_WORKERS = 4
+
+
+def _analyze_one(cand: StockCandidate, date_str: str) -> StockCandidate | None:
+    """分析单只候选；无数据返回 None（供线程池调用）。"""
+    ticker = normalize_ticker_key(cand.code)
+    try:
+        res = analyze_stock(ticker, end_date=date_str)
+    except Exception as e:  # 单只失败不阻断整体
+        logger.warning(f"  {cand.code} 技术分析异常: {type(e).__name__}: {e}")
+        return None
+    if res.get("status") != "ok":
+        logger.debug(f"  {cand.code} 无数据，跳过")
+        return None
+    cand.analysis = res
+    return cand
+
 
 def analyze_candidates(
     cands: list[StockCandidate], date_str: str, max_analyze: int
 ) -> list[StockCandidate]:
-    """对候选做技术分析，仅保留有数据且评分较高的，按命中数+分数排序。"""
+    """对候选做技术分析，仅保留有数据且评分较高的，按命中数+分数排序。
+
+    线程池并行执行（I/O 密集：缓存读取 + fuyao/akshare 网络调用），
+    相比串行可显著缩短多候选场景的总耗时。
+    """
     analyzed: list[StockCandidate] = []
-    for cand in cands[:max_analyze]:
-        code = cand.code
-        ticker = normalize_ticker_key(code)
-        res = analyze_stock(ticker, end_date=date_str)
-        if res.get("status") != "ok":
-            logger.debug(f"  {code} 无数据，跳过")
-            continue
-        cand.analysis = res
-        analyzed.append(cand)
+    if not cands:
+        return analyzed
+
+    targets = cands[:max_analyze]
+    if len(targets) == 1:
+        # 单只无需线程池开销
+        one = _analyze_one(targets[0], date_str)
+        if one is not None:
+            analyzed.append(one)
+    else:
+        with ThreadPoolExecutor(max_workers=min(TA_ANALYZE_WORKERS, len(targets))) as pool:
+            futures = {pool.submit(_analyze_one, c, date_str): c for c in targets}
+            for future in as_completed(futures):
+                cand = futures[future]
+                try:
+                    result = future.result()
+                except Exception as e:  # 线程内未捕获异常兜底
+                    logger.warning(f"  {cand.code} 技术分析线程异常: {e}")
+                    continue
+                if result is not None:
+                    analyzed.append(result)
 
     analyzed.sort(key=lambda x: -x.rank_score)
     return analyzed

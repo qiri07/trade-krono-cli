@@ -414,6 +414,43 @@ class TestAnalyzeCandidates:
             analyzed = analyze_candidates([low, high], "2026-11-05", max_analyze=10)
         assert [c.code for c in analyzed] == ["600519", "000858"]
 
+    def test_parallel_analyzes_all_candidates(self) -> None:
+        """多候选时线程池并行执行，全部完成且结果正确挂载。"""
+        cands = [self._cand("600519"), self._cand("000858"), self._cand("601318")]
+
+        def fake_analyze(ticker: str, **kwargs: object) -> dict[str, object]:
+            return {"status": "ok", "score": 60, "ticker": ticker}
+
+        with patch("scripts.combined_stock_analyze.analyze_stock", side_effect=fake_analyze):
+            analyzed = analyze_candidates(cands, "2026-11-05", max_analyze=10)
+
+        assert len(analyzed) == 3
+        assert all(c.analysis is not None for c in analyzed)
+        assert all(c.analysis["status"] == "ok" for c in analyzed)
+
+    def test_max_analyze_caps_parallel_targets(self) -> None:
+        """max_analyze 截断候选数，仅前 N 只进入分析。"""
+        cands = [self._cand(f"60000{i}") for i in range(5)]
+
+        def fake_analyze(ticker: str, **kwargs: object) -> dict[str, object]:
+            return {"status": "ok", "score": 50}
+
+        with patch("scripts.combined_stock_analyze.analyze_stock", side_effect=fake_analyze):
+            analyzed = analyze_candidates(cands, "2026-11-05", max_analyze=2)
+
+        assert len(analyzed) == 2
+
+    def test_single_candidate_uses_serial_path(self) -> None:
+        """单候选不启线程池（避免无谓开销），语义与串行一致。"""
+        cand = self._cand()
+        with patch(
+            "scripts.combined_stock_analyze.analyze_stock",
+            return_value={"status": "ok", "score": 70},
+        ) as mock_analyze:
+            analyzed = analyze_candidates([cand], "2026-11-05", max_analyze=10)
+        mock_analyze.assert_called_once_with("sh.600519", end_date="2026-11-05")
+        assert analyzed == [cand]
+
 
 class TestMainFlagWiring:
     """main() 默认不启用 kronos/backtest，避免重模型加载。"""
