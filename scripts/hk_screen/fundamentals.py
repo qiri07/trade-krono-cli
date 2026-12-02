@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import time
 from typing import Any  # 各接口返回列类型混杂（str/float/Timestamp），Any 为合理
 
 from loguru import logger
@@ -137,7 +138,9 @@ def fetch_hk_fundamentals(symbol: str) -> dict[str, Any]:  # 派生指标值类�
     # ── 1. 证券档案：上市日期 / 标的类型 / 沪深港通 ─────────────────────
     import akshare as ak
 
-    limiter.acquire("akshare_hk")
+    _wait = limiter.acquire("akshare_hk")
+    if _wait > 0:
+        time.sleep(_wait)
     try:
         profile = ak.stock_hk_security_profile_em(symbol=symbol)
     except Exception as e:  # akshare 网络层异常类型不稳定
@@ -174,7 +177,9 @@ def fetch_hk_fundamentals(symbol: str) -> dict[str, Any]:  # 派生指标值类�
             out["is_hk_connect"] = bool(sh_connect == "是" or sz_connect == "是")
 
     # ── 2. 财务指标（年报口径）─────────────────────────────────────────
-    limiter.acquire("akshare_hk")
+    _wait = limiter.acquire("akshare_hk")
+    if _wait > 0:
+        time.sleep(_wait)
     rows = _annual_rows(symbol)
     if rows:
         head = rows[:_YEARS]
@@ -213,7 +218,9 @@ def fetch_hk_fundamentals(symbol: str) -> dict[str, Any]:  # 派生指标值类�
             out["fcf_to_net_profit"] = ocf / eps
 
     # ── 3. 股息指标 ────────────────────────────────────────────────────
-    limiter.acquire("akshare_hk")
+    _wait = limiter.acquire("akshare_hk")
+    if _wait > 0:
+        time.sleep(_wait)
     try:
         indicator = ak.stock_hk_financial_indicator_em(symbol=symbol)
     except Exception as e:  # akshare 网络层异常类型不稳定
@@ -231,7 +238,9 @@ def fetch_hk_fundamentals(symbol: str) -> dict[str, Any]:  # 派生指标值类�
             row.get("总市值")
         )
 
-    limiter.acquire("akshare_hk")
+    _wait = limiter.acquire("akshare_hk")
+    if _wait > 0:
+        time.sleep(_wait)
     years = _dividend_years(symbol)
     if years:
         out["dividend_3y"] = len(years) >= 3

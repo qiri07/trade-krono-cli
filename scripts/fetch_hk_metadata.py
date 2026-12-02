@@ -205,7 +205,12 @@ def main() -> int:
         default=12,
         help="行情/估值快照刷新周期（小时，默认 12）",
     )
-    parser.add_argument("--workers", type=int, default=2, help="财务拉取并发数（默认 2）")
+    parser.add_argument(
+        "--workers",
+        type=int,
+        default=4,
+        help="财务拉取并发数（默认 4；受全局限流器 2 req/s 约束，主要用于重叠 I/O 等待）",
+    )
     parser.add_argument("--limit", type=int, default=0, help="只处理前 N 只（0=全部）")
     args = parser.parse_args()
 
