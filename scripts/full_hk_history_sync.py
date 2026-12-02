@@ -22,6 +22,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -45,6 +46,7 @@ CACHE_DB = get_cache_db_path()
 START_DATE = "2020-01-01"
 HK_PROVIDER = "akshare_hk"
 WORKERS = 3  # 港股数据源较敏感，保守并发
+CHECKPOINT_FILE = CACHE_DB.parent / "hk_sync_checkpoint.json"  # 增量模式断点续传
 
 
 def get_hk_ticker_list() -> list[str]:
@@ -72,6 +74,70 @@ def get_hk_ticker_list() -> list[str]:
     if cached:
         logger.warning(f"⚠️  已回退到本地缓存港股列表（{len(cached)} 只）")
     return cached
+
+
+def probe_provider_latest_date(factory: Any, sample_tickers: list[str]) -> str | None:
+    """预探测数据源最新可用日期（批量拉取前调用）。
+
+    取样最多 3 只港股，向前拉取近 30 天窗口，返回数据中出现的最大日期；
+    探测失败/无数据返回 ``None``。用于在批量拉取前发现「数据源滞后」，
+    避免对数千只股票逐一发起注定为空的请求。
+
+    Args:
+        factory: ``DataProviderFactory`` 实例。
+        sample_tickers: 样本 ticker 列表（``hk.`` 前缀）。
+
+    Returns:
+        数据源最新日期 ``YYYY-MM-DD``；探测失败返回 ``None``。
+    """
+    if not sample_tickers:
+        return None
+    today = expected_trading_day()
+    probe_start = (pd.Timestamp(today) - pd.Timedelta(days=30)).strftime("%Y-%m-%d")
+    latest: str | None = None
+    for t in sample_tickers[:3]:
+        result = factory.fetch_kline_from_provider(
+            HK_PROVIDER, t, probe_start, today, frequency="d", adjustflag="1"
+        )
+        if result is None or result.is_empty:
+            continue
+        df = result.to_dataframe()
+        if "timestamps" not in df.columns or len(df) == 0:
+            continue
+        try:
+            day_str = pd.Timestamp(df["timestamps"].max()).strftime("%Y-%m-%d")
+        except (ValueError, TypeError):
+            continue
+        if latest is None or day_str > latest:
+            latest = day_str
+    return latest
+
+
+def _load_sync_checkpoint() -> set[str]:
+    """读取增量同步 checkpoint（已完成的 ticker 集合）。
+
+    Returns:
+        已完成 ticker 集合；文件缺失或损坏时返回空集。
+    """
+    if not CHECKPOINT_FILE.exists():
+        return set()
+    try:
+        data = json.loads(CHECKPOINT_FILE.read_text(encoding="utf-8"))
+        return set(data.get("completed", []))
+    except (OSError, json.JSONDecodeError) as e:
+        logger.warning(f"⚠️ 港股同步 checkpoint 读取失败，按无 checkpoint 处理: {e}")
+        return set()
+
+
+def _save_sync_checkpoint(completed: set[str]) -> None:
+    """写入增量同步 checkpoint（每批次结束后调用）。"""
+    try:
+        CHECKPOINT_FILE.write_text(
+            json.dumps({"completed": sorted(completed)}, ensure_ascii=False),
+            encoding="utf-8",
+        )
+    except OSError as e:
+        logger.warning(f"⚠️ 港股同步 checkpoint 写入失败: {e}")
 
 
 def get_cached_hk_ends() -> dict[str, str]:
@@ -300,6 +366,30 @@ def main() -> int:
         logger.error(f"❌ {HK_PROVIDER} provider 不可用，退出")
         return 1
 
+    # ── 预探测：数据源最新日期若落后于目标日期，批量拉取注定为空 ──
+    if not args.full and not args.force:
+        probe_date = probe_provider_latest_date(factory, need_fetch)
+        if probe_date is not None and probe_date < end_date:
+            logger.warning(
+                f"⚠️  数据源最新日期 {probe_date} 落后于目标 {end_date}，"
+                f"本次跳过 {len(need_fetch)} 只空拉（数据源通常次日补齐）"
+            )
+            return 0
+        if probe_date is not None:
+            logger.info(f"✅ 数据源最新日期 {probe_date}，与目标一致，开始批量拉取")
+
+    # ── checkpoint 续传：跳过上次已完成的 ticker ──
+    completed = set()
+    if not args.full and not args.force:
+        completed = _load_sync_checkpoint()
+        if completed:
+            before = len(need_fetch)
+            need_fetch = [t for t in need_fetch if t not in completed]
+            logger.info(f"  📌 checkpoint 续传：跳过已完成的 {before - len(need_fetch)} 只")
+            if not need_fetch:
+                logger.info("✅ checkpoint 显示全部已完成，无需拉取")
+                return 0
+
     total_ok = total_fail = total_skip = 0
     batch_size = 50
 
@@ -330,12 +420,18 @@ def main() -> int:
                     continue
                 if success and detail == "already_up_to_date":
                     total_skip += 1
+                    completed.add(ticker)
                 elif success:
                     total_ok += 1
+                    completed.add(ticker)
                     logger.debug(f"  ✅ {ticker}: {detail}")
                 else:
                     total_fail += 1
                     logger.warning(f"  ❌ {ticker}: {detail}")
+
+        # 每批次落盘 checkpoint（中断后可续传）
+        if not args.full and not args.force:
+            _save_sync_checkpoint(completed)
 
         if batch_start + batch_size < len(need_fetch):
             time.sleep(2)
@@ -346,6 +442,14 @@ def main() -> int:
         f"总计 {len(need_fetch)}"
     )
     logger.info("=" * 60)
+
+    # 全部完成后清理 checkpoint（下次运行视为全新增量）
+    if not args.full and not args.force and total_fail == 0:
+        try:
+            CHECKPOINT_FILE.unlink()
+        except OSError as e:
+            logger.warning(f"⚠️ checkpoint 清理失败: {e}")
+
     return 0 if total_ok > 0 or total_fail == 0 else 1
 
 

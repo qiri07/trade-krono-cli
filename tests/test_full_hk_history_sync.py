@@ -150,3 +150,62 @@ class TestNormalizeDf:
         assert "timestamps" in result.columns
         assert len(result) == 1
         assert result.iloc[0]["close"] == 2.0
+
+
+class TestProbeProviderLatestDate:
+    def test_returns_max_date_across_samples(self) -> None:
+        """预探测返回样本中出现的最大日期。"""
+        df = make_df(["2026-12-01", "2026-11-28"], [10.0, 11.0])
+        factory = FakeFactory(FakeResult(df))
+
+        latest = sync.probe_provider_latest_date(factory, ["hk.00700", "hk.00941"])
+
+        assert latest == "2026-12-01"
+        assert len(factory.calls) == 2  # 最多取样 3 只
+
+    def test_all_samples_empty_returns_none(self) -> None:
+        """样本全部为空时返回 None（不视为数据源滞后）。"""
+        factory = FakeFactory(FakeResult(make_df([], [])))
+
+        latest = sync.probe_provider_latest_date(factory, ["hk.00700"])
+
+        assert latest is None
+
+    def test_no_samples_returns_none(self) -> None:
+        assert sync.probe_provider_latest_date(FakeFactory(FakeResult(make_df([], []))), []) is None
+
+
+class TestSyncCheckpoint:
+    def test_save_and_load_roundtrip(self, tmp_path: Any) -> None:
+        """checkpoint 写入后可完整读回。"""
+        import json
+
+        from pathlib import Path
+
+        checkpoint = tmp_path / "hk_sync_checkpoint.json"
+        monkeypatch_target = sync.CHECKPOINT_FILE
+        sync.CHECKPOINT_FILE = checkpoint
+        try:
+            sync._save_sync_checkpoint({"hk.00700", "hk.00941"})
+            data = json.loads(checkpoint.read_text(encoding="utf-8"))
+            assert data["completed"] == ["hk.00700", "hk.00941"]
+
+            loaded = sync._load_sync_checkpoint()
+            assert loaded == {"hk.00700", "hk.00941"}
+        finally:
+            sync.CHECKPOINT_FILE = monkeypatch_target
+
+    def test_load_missing_file_returns_empty_set(self) -> None:
+        assert sync._load_sync_checkpoint() == set()
+
+    def test_load_corrupt_file_returns_empty_set(self, tmp_path: Any) -> None:
+        from pathlib import Path
+
+        checkpoint = tmp_path / "hk_sync_checkpoint.json"
+        checkpoint.write_text("{not valid json", encoding="utf-8")
+        original = sync.CHECKPOINT_FILE
+        sync.CHECKPOINT_FILE = checkpoint
+        try:
+            assert sync._load_sync_checkpoint() == set()
+        finally:
+            sync.CHECKPOINT_FILE = original
