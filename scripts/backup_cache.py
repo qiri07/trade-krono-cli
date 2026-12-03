@@ -104,27 +104,122 @@ def _latest_backup(backup_dir: Path, stem: str) -> Path | None:
     return backups[0] if backups else None
 
 
-def _is_up_to_date(src: Path, backup_dir: Path) -> Path | None:
-    """判断源文件自上次备份后是否未变化。
+def _sqlite_header(path: Path) -> tuple[int, int, int] | None:
+    """读取 SQLite 文件头：页大小、文件变更计数器、文件大小。
 
-    判据：最新备份的 mtime >= 源文件 mtime。SQLite 在线备份的文件 mtime 为创建时间，
-    JSON 用 copy2 保留了源 mtime，两种命名在此判据下都成立。
+    变更计数器位于文件头偏移 24（4 字节大端），每次提交写入时递增，比 mtime 更能
+    可靠地反映数据库内容是否已变更，也不会因文件系统 mtime 粒度而误判。
+
+    Args:
+        path: SQLite 文件路径。
+
+    Returns:
+        (page_size, change_counter, file_size)，读取失败返回 None。
+    """
+    try:
+        st = path.stat()
+        with path.open("rb") as f:
+            header = f.read(28)
+        if len(header) < 28:
+            return None
+        page_size = int.from_bytes(header[16:18], "big")
+        if page_size == 1:
+            page_size = 65536
+        change_counter = int.from_bytes(header[24:28], "big")
+        return page_size, change_counter, st.st_size
+    except OSError:
+        return None
+
+
+_STATE_NAME = ".backup_state.json"
+
+
+def _load_state(backup_dir: Path) -> dict[str, dict]:
+    """加载备份状态文件，记录各源文件上次备份时的指纹。
+
+    Args:
+        backup_dir: 备份目录。
+
+    Returns:
+        状态字典 {源文件名: {"backup": 备份名, "fingerprint": 指纹, ...}}，读取失败返回空字典。
+    """
+    path = backup_dir / _STATE_NAME
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _save_state(backup_dir: Path, state: dict[str, dict]) -> None:
+    """原子方式写入备份状态文件。"""
+    path = backup_dir / _STATE_NAME
+    tmp = path.with_name(path.name + ".tmp")
+    try:
+        tmp.write_text(json.dumps(state), encoding="utf-8")
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def _source_fingerprint(src: Path) -> dict | None:
+    """返回源文件的指纹（用于判断是否已变更）。
+
+    SQLite 文件用 (文件大小, 变更计数器)；其它文件用 (文件大小, mtime_ns)。
+    变更计数器读自源文件本身（而非备份），因此不受在线备份写入目标文件时
+    重置计数器的影响，也不会因 mtime 粒度误判。
+
+    Args:
+        src: 源文件路径。
+
+    Returns:
+        指纹字典，读取失败返回 None。
+    """
+    try:
+        st = src.stat()
+    except OSError:
+        return None
+    if src.suffix == ".db":
+        info = _sqlite_header(src)
+        if info is None:
+            return None
+        _, change_counter, size = info
+        return {"size": size, "change_counter": change_counter}
+    return {"size": st.st_size, "change_counter": None, "mtime_ns": st.st_mtime_ns}
+
+
+def _fingerprint_matches(a: dict | None, b: dict | None) -> bool:
+    """两个源文件指纹是否一致（表示内容未变更）。"""
+    if a is None or b is None:
+        return False
+    if a.get("size") != b.get("size"):
+        return False
+    if a.get("change_counter") is not None and b.get("change_counter") is not None:
+        return a["change_counter"] == b["change_counter"]
+    return a.get("mtime_ns") == b.get("mtime_ns")
+
+
+def _should_skip(src: Path, backup_dir: Path) -> Path | None:
+    """源文件自上次备份后是否未变更，可跳过本次备份。
+
+    判据：源文件当前指纹与上次备份时记录的指纹一致。
 
     Args:
         src: 源文件。
         backup_dir: 备份目录。
 
     Returns:
-        未变化时返回最新备份路径，否则返回 None。
+        未变更时返回应沿用的最新备份路径，否则返回 None。
     """
-    latest = _latest_backup(backup_dir, src.stem)
-    if latest is None:
+    state = _load_state(backup_dir)
+    entry = state.get(src.name)
+    if not entry:
         return None
-    try:
-        if latest.stat().st_mtime >= src.stat().st_mtime:
-            return latest
-    except OSError:
+    latest = backup_dir / entry.get("backup", "")
+    if not latest.exists():
         return None
+    if _fingerprint_matches(_source_fingerprint(src), entry.get("fingerprint")):
+        return latest
     return None
 
 
@@ -138,8 +233,27 @@ def _next_backup_path(backup_dir: Path, stem: str, suffix: str) -> Path:
     return backup_dir / f"{stem}_{base}_{micros}{suffix}"
 
 
+def _verify_sqlite(dst: Path) -> None:
+    """对 SQLite 文件执行 PRAGMA integrity_check，失败则抛异常。
+
+    Args:
+        dst: 待校验的 SQLite 文件路径。
+
+    Raises:
+        sqlite3.Error: 完整性校验失败。
+    """
+    conn = sqlite3.connect(str(dst))
+    try:
+        row = conn.execute("PRAGMA integrity_check").fetchone()
+    finally:
+        conn.close()
+    if not row or row[0] != "ok":
+        msg = f"备份完整性校验失败: {row}"
+        raise sqlite3.DatabaseError(msg)
+
+
 def _backup_sqlite(src: Path, dst: Path) -> None:
-    """用 SQLite 在线备份 API 生成一致性快照并校验完整性。
+    """用 SQLite 在线备份 API 生成一致性全量快照并校验完整性。
 
     Args:
         src: 源数据库路径。
@@ -150,20 +264,78 @@ def _backup_sqlite(src: Path, dst: Path) -> None:
     """
     tmp = dst.with_name(f"{dst.name}.tmp")
     tmp.unlink(missing_ok=True)
-    src_conn = get_sqlite_conn(src)
+    # 源连接以只读方式打开：在线备份只需读取源，且只读连接不会向源执行
+    # PRAGMA journal_mode=WAL，避免把源数据库切为 WAL 导致其文件头变更
+    # 计数器滞后，进而让「未变更则跳过」的判断失效。
+    src_conn = get_sqlite_conn(src, readonly=True)
     try:
         dst_conn = sqlite3.connect(str(tmp))
         try:
             src_conn.backup(dst_conn)
-            row = dst_conn.execute("PRAGMA integrity_check").fetchone()
-            if not row or row[0] != "ok":
-                msg = f"备份完整性校验失败: {row}"
-                raise sqlite3.DatabaseError(msg)
         finally:
             dst_conn.close()
+        _verify_sqlite(tmp)
         os.replace(tmp, dst)
     finally:
         src_conn.close()
+        tmp.unlink(missing_ok=True)
+
+
+def _backup_differential(src: Path, base: Path, dst: Path) -> None:
+    """以已有备份为基数，仅将与源文件不同的页写入新备份（差异备份）。
+
+    逐页对比基数与源文件，不同页从源文件复制，相同页保留基数内容，避免
+    重复写入未变更页面；最后按源文件长度裁剪或扩展，再做完整性校验并
+    原子替换目标。结果与源文件逐字节一致。
+
+    Args:
+        src: 源数据库路径。
+        base: 上一次备份文件，作为差异基数。
+        dst: 目标备份路径。
+
+    Raises:
+        OSError: 页大小不一致或文件头不可读，无法做差异备份。
+        sqlite3.Error: 完整性校验失败。
+    """
+    src_info = _sqlite_header(src)
+    base_info = _sqlite_header(base)
+    if src_info is None or base_info is None:
+        msg = "无法读取 SQLite 文件头，无法做差异备份"
+        raise OSError(msg)
+    src_page_size, _, src_size = src_info
+    base_page_size, _, base_size = base_info
+    if src_page_size != base_page_size:
+        msg = f"页大小不一致（源 {src_page_size}，基数 {base_page_size}），无法做差异备份"
+        raise OSError(msg)
+
+    tmp = dst.with_name(f"{dst.name}.tmp")
+    tmp.unlink(missing_ok=True)
+    try:
+        shutil.copyfile(base, tmp)
+        with src.open("rb") as fs, tmp.open("r+b") as fd:
+            common = min(src_size, base_size)
+            for off in range(0, common, src_page_size):
+                fs.seek(off)
+                src_page = fs.read(src_page_size)
+                fd.seek(off)
+                if fd.read(src_page_size) != src_page:
+                    fd.seek(off)
+                    fd.write(src_page)
+            if src_size > base_size:
+                fd.seek(base_size)
+                fs.seek(base_size)
+                remaining = src_size - base_size
+                while remaining > 0:
+                    chunk = fs.read(min(remaining, 1 << 20))
+                    if not chunk:
+                        break
+                    fd.write(chunk)
+                    remaining -= len(chunk)
+            elif src_size < base_size:
+                fd.truncate(src_size)
+        _verify_sqlite(tmp)
+        os.replace(tmp, dst)
+    finally:
         tmp.unlink(missing_ok=True)
 
 
@@ -216,7 +388,7 @@ def backup_file(
         return None
 
     if skip_if_unchanged and not force:
-        latest = _is_up_to_date(src, backup_dir)
+        latest = _should_skip(src, backup_dir)
         if latest is not None:
             logger.info(f"⏭️  {src.name} 自上次备份后未变化，跳过（{latest.name}）")
             return latest
@@ -224,9 +396,19 @@ def backup_file(
     backup_dir.mkdir(parents=True, exist_ok=True)
     dst = _next_backup_path(backup_dir, src.stem, src.suffix)
 
+    kind = "全量"
     try:
         if src.suffix == ".db":
-            _backup_sqlite(src, dst)
+            previous = _latest_backup(backup_dir, src.stem)
+            if previous is not None:
+                try:
+                    _backup_differential(src, previous, dst)
+                    kind = "差异"
+                except OSError:
+                    # 页大小不一致或文件头不可读，退化为全量在线备份
+                    _backup_sqlite(src, dst)
+            else:
+                _backup_sqlite(src, dst)
         else:
             _backup_json(src, dst)
     except (OSError, sqlite3.Error, BackupError) as exc:
@@ -234,7 +416,18 @@ def backup_file(
         return None
 
     size_mb = dst.stat().st_size / 1024 / 1024
-    logger.info(f"✅ 已备份 {src.name} -> {dst.name} ({size_mb:.1f} MB)")
+    logger.info(f"✅ 已备份 {src.name} -> {dst.name} ({kind}, {size_mb:.1f} MB)")
+    # 记录本次备份时源文件的指纹，供下一次「未变更则跳过」判断
+    try:
+        state = _load_state(backup_dir)
+        state[src.name] = {
+            "backup": dst.name,
+            "fingerprint": _source_fingerprint(src),
+            "backup_at": datetime.now().isoformat(),
+        }
+        _save_state(backup_dir, state)
+    except OSError as exc:
+        logger.warning(f"⚠️  记录备份状态失败: {exc}")
     return dst
 
 

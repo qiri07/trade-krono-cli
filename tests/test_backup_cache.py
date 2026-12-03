@@ -81,6 +81,77 @@ class TestBackupFile:
         assert second != first
         assert len(backup_cache.list_backups(backup_dir, "pipeline_cache")) == 2
 
+    def test_differential_backup_matches_source(self, tmp_path: Path) -> None:
+        """第二次备份应为差异备份，且与源文件逐字节一致并通过完整性校验。"""
+        db = tmp_path / "pipeline_cache.db"
+        _make_db(db, rows=5)
+        backup_dir = tmp_path / "backups"
+
+        first = backup_cache.backup_file(db, backup_dir)
+        assert first is not None
+
+        conn = sqlite3.connect(str(db))
+        try:
+            conn.execute("UPDATE t SET v = 'changed' WHERE id = 1")
+            conn.commit()
+        finally:
+            conn.close()
+
+        second = backup_cache.backup_file(db, backup_dir)
+        assert second is not None
+        assert second != first
+        assert len(backup_cache.list_backups(backup_dir, "pipeline_cache")) == 2
+
+        assert second.read_bytes() == db.read_bytes()
+        conn2 = sqlite3.connect(str(second))
+        try:
+            assert conn2.execute("SELECT COUNT(*) FROM t").fetchone()[0] == 5
+            assert conn2.execute("SELECT v FROM t WHERE id = 1").fetchone()[0] == "changed"
+            assert conn2.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+        finally:
+            conn2.close()
+
+    def test_skip_ignores_mtime_only_changes(self, tmp_path: Path) -> None:
+        """仅改动 mtime 不触发重复备份：指纹（大小+变更计数器）未变则跳过。"""
+        db = tmp_path / "pipeline_cache.db"
+        _make_db(db, rows=3)
+        backup_dir = tmp_path / "backups"
+
+        first = backup_cache.backup_file(db, backup_dir)
+        assert first is not None
+
+        future = time.time() + 86400 * 365
+        os.utime(db, (future, future))
+
+        second = backup_cache.backup_file(db, backup_dir)
+        assert second == first
+        assert len(backup_cache.list_backups(backup_dir, "pipeline_cache")) == 1
+
+    def test_does_not_skip_when_content_changed_even_if_mtime_rewound(
+        self, tmp_path: Path
+    ) -> None:
+        """内容变更后把 mtime 回拨：变更计数器仍会被探测，不应跳过。"""
+        db = tmp_path / "pipeline_cache.db"
+        _make_db(db, rows=3)
+        backup_dir = tmp_path / "backups"
+
+        first = backup_cache.backup_file(db, backup_dir)
+        assert first is not None
+
+        conn = sqlite3.connect(str(db))
+        try:
+            conn.execute("UPDATE t SET v = 'changed' WHERE id = 1")
+            conn.commit()
+        finally:
+            conn.close()
+        past = time.time() - 86400 * 365
+        os.utime(db, (past, past))
+
+        second = backup_cache.backup_file(db, backup_dir)
+        assert second is not None
+        assert second != first
+        assert len(backup_cache.list_backups(backup_dir, "pipeline_cache")) == 2
+
     def test_missing_source_returns_none(self, tmp_path: Path) -> None:
         assert backup_cache.backup_file(tmp_path / "nope.db", tmp_path / "backups") is None
 
