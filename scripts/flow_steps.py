@@ -135,7 +135,7 @@ STEPS: list[Step] = [
         command=["uv", "run", "python", "scripts/universe_filter.py"],
         enabled_by_default=True,
         depends_on=["metadata"],
-        timeout=1800,
+        timeout=7200,
     ),
     Step(
         name="buffett",
