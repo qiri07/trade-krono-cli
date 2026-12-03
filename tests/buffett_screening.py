@@ -12,7 +12,7 @@ import re
 import subprocess
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass, fields
 from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlencode
@@ -1016,32 +1016,106 @@ def _build_valuation_conclusion(score: float, methods: list[str]) -> str:
     return f"{label}（评分{score:.0f}分，方法：{','.join(methods) if methods else 'PE/PB'}）"
 
 
+def _stock_metrics_from_dict(d: dict) -> StockMetrics:
+    """从字典反序列化 StockMetrics（跳过未知字段）。"""
+    valid = {f.name for f in fields(StockMetrics)}
+    kwargs = {k: v for k, v in d.items() if k in valid}
+    return StockMetrics(**kwargs)
+
+
+def _save_checkpoint(
+    checkpoint_path: str,
+    processed: dict[str, dict],
+    results_pass: list[StockMetrics],
+    results_fail: list[StockMetrics],
+    skipped: list[str],
+) -> None:
+    """保存断点 checkpoint（已处理股票 + 当前累计结果）。"""
+    data = {
+        "processed": processed,
+        "results_pass": [asdict(r) for r in results_pass],
+        "results_fail": [asdict(r) for r in results_fail],
+        "skipped": skipped,
+    }
+    tmp = checkpoint_path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False)
+    Path(tmp).replace(checkpoint_path)
+
+
+def _load_checkpoint(
+    checkpoint_path: str,
+) -> tuple[dict[str, dict], list[StockMetrics], list[StockMetrics], list[str]] | None:
+    """加载断点 checkpoint，返回 (已处理映射, 通过列表, 失败列表, 跳过列表)。
+
+    文件不存在或损坏时返回 None。
+    """
+    p = Path(checkpoint_path)
+    if not p.exists():
+        return None
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+        results_pass = [_stock_metrics_from_dict(d) for d in data.get("results_pass", [])]
+        results_fail = [_stock_metrics_from_dict(d) for d in data.get("results_fail", [])]
+        skipped = list(data.get("skipped", []))
+        processed = data.get("processed", {})
+        logger.info(
+            f"  📌 加载断点：{len(processed)} 只已处理，"
+            f"通过 {len(results_pass)}，失败 {len(results_fail)}"
+        )
+        return processed, results_pass, results_fail, skipped
+    except (json.JSONDecodeError, KeyError, TypeError) as exc:
+        logger.warning(f"  ⚠️ 断点文件损坏，忽略：{exc}")
+        return None
+
+
 def run_screening(
     filtered: list[dict],
     vals: dict,
     conn,
     cache: dict,
     concurrency: int = _CONCURRENCY,
+    checkpoint_path: str | None = None,
 ) -> tuple[list[StockMetrics], list[StockMetrics], list[str], float]:
-    """并行执行筛选，返回 (通过列表, 失败列表, 跳过列表, 耗时秒数)。"""
+    """并行执行筛选，返回 (通过列表, 失败列表, 跳过列表, 耗时秒数)。
+
+    checkpoint_path 非空时启用断点续传：每 500 只保存一次中间结果，
+    中断后重新运行可跳过已处理股票，从断点继续。
+    """
     results_pass: list[StockMetrics] = []
     results_fail: list[StockMetrics] = []
     skipped_no_val: list[str] = []
-    total = len(filtered)
+    processed: dict[str, dict] = {}
+
+    # ── 断点续传：加载已有 checkpoint ───────────────────────────────────
+    if checkpoint_path:
+        loaded = _load_checkpoint(checkpoint_path)
+        if loaded:
+            processed, results_pass, results_fail, skipped_no_val = loaded
+
+    # 过滤掉已处理的股票
+    pending = [s for s in filtered if s.get("ticker", "") not in processed]
+    total = len(pending)
+    skipped_count = len(filtered) - total
+    if skipped_count > 0:
+        logger.info(f"  ⏭️ 跳过已处理 {skipped_count} 只，剩余 {total} 只待筛选")
+
     start_time = time.time()
 
     def worker(s: dict) -> StockMetrics:
         return process_one_stock(s, vals, conn, cache)
 
     with ThreadPoolExecutor(max_workers=concurrency) as executor:
-        futures = {executor.submit(worker, s): s for s in filtered}
+        futures = {executor.submit(worker, s): s for s in pending}
         done_count = 0
         for future in as_completed(futures):
             done_count += 1
+            s = futures[future]
             try:
                 m = future.result()
             except Exception:
                 continue
+            processed[s.get("ticker", "")] = asdict(m)
             if m.gate_fail == "":
                 if m.ticker:
                     results_pass.append(m)
@@ -1058,9 +1132,21 @@ def run_screening(
                     f"预计剩余 {remaining:.0f}s",
                     flush=True,
                 )
+                if checkpoint_path:
+                    _save_checkpoint(
+                        checkpoint_path, processed, results_pass, results_fail, skipped_no_val
+                    )
 
     elapsed = time.time() - start_time
     print(f"  筛选完成（{elapsed:.1f}s）", flush=True)
+
+    # ── 清理 checkpoint 文件 ────────────────────────────────────────────
+    if checkpoint_path:
+        p = Path(checkpoint_path)
+        if p.exists():
+            p.unlink()
+            logger.info("  🗑️ 断点文件已清理")
+
     return results_pass, results_fail, skipped_no_val, elapsed
 
 

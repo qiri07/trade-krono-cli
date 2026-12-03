@@ -218,8 +218,12 @@ def run(
     else:
         # 运行完整筛选流程，复用结果供后续步骤
         logger.info("📋 步骤 1/4：运行巴菲特六闸门并行筛选...")
+        checkpoint_path = str(
+            Path(get_settings().results_dir)
+            / f"buffett_checkpoint_{today.replace('-', '')}.json"
+        )
         results_pass, results_fail, skipped_no_val, total_filtered, elapsed = _run_full_screen(
-            result_file, today
+            result_file, today, checkpoint_path
         )
         logger.info(f"✅ 巴菲特筛选完成（{elapsed:.1f}s），结果文件: {result_file}")
 
@@ -294,7 +298,7 @@ def _write_dynamic_whitelist_from_codes(codes: list[str]) -> None:
 
 
 def _run_full_screen(
-    result_file: str, date_str: str
+    result_file: str, date_str: str, checkpoint_path: str | None = None
 ) -> tuple[list[StockMetrics], list[StockMetrics], list[str], int, float]:
     """运行完整的巴菲特并行筛选流程。
 
@@ -304,6 +308,8 @@ def _run_full_screen(
         结果文件保存路径
     date_str : str
         日期字符串 YYYY-MM-DD
+    checkpoint_path : str | None
+        断点续传文件路径，非空时启用断点续传（中断后可从断点继续筛选）
 
     Returns
     -------
@@ -346,11 +352,10 @@ def _run_full_screen(
         miss = len(thscodes) - hit
         logger.info(f"  获取 {len(vals)} 只估值（{elapsed_val:.1f}s，缓存命中 {hit}，请求 {miss}）")
 
-        # 3. 并行筛选
+        # 3. 并行筛选（启用断点续传，中断后可从断点继续）
         logger.info("  并行筛选...")
-        t0 = time.time()
         results_pass, results_fail, skipped_no_val, elapsed_screen = run_screening(
-            filtered, vals, conn, cache, concurrency=_CONCURRENCY
+            filtered, vals, conn, cache, concurrency=_CONCURRENCY, checkpoint_path=checkpoint_path
         )
         logger.info(
             f"  筛选完成：通过 {len(results_pass)} 只，失败 {len(results_fail)} 只，跳过 {skipped_no_val} 只"
