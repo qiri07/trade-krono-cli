@@ -164,11 +164,11 @@ DEEPSEEK_API_KEY=sk-xxx
 
 # ── LLM Behavior Config ────────────────────────────────────────
 LLM_PROVIDER=nemotron           # Default LLM provider: nemotron / deepseek / openai / anthropic / minimax / agnes
-DEEP_THINK_LLM=nvidia/nemotron-3.5-super-vl-120b-a12b  # Deep thinking model
-QUICK_THINK_LLM=nvidia/nemotron-3.5-super-vl-120b-a12b  # Quick thinking model
+DEEP_THINK_LLM=***  # Deep thinking model
+QUICK_THINK_LLM=***  # Quick thinking model
 
 # Nemotron 专用配置
-NEMOTRON_MODEL=nvidia/nemotron-3.5-super-vl-120b-a12b
+NEMOTRON_MODEL=***
 NEMOTRON_BASE_URL=https://integrate.api.nvidia.com/v1  # NVIDIA API endpoint
 # NEMOTRON_BASE_URL=https://openrouter.ai/api/v1  # Alternative: OpenRouter
 
@@ -178,7 +178,7 @@ CHECKPOINT_ENABLED=true        # Enable checkpoint (skip completed analysis)
 OUTPUT_LANGUAGE=Chinese        # Report output language
 
 # ── Kronos Config ──────────────────────────────────────────────
-KRONOS_MODEL=kronos-base       # Model name
+KRONOS_MODEL=***       # Model name
 KRONOS_TOKENIZER=kronos-Tokenizer-base  # Tokenizer name
 KRONOS_DEVICE=cpu              # cpu / cuda:0 (requires GPU)
 KRONOS_LOOKBACK=400            # Historical K-line lookback length
@@ -207,9 +207,9 @@ BAOSTOCK_SLEEP_SEC=1.0         # baostock request interval (seconds)
 | Variable | Default | Description |
 |------|--------|------|
 | `LLM_PROVIDER` | `nemotron` | Default provider: nemotron / deepseek / openai / anthropic / minimax / agnes |
-| `DEEP_THINK_LLM` | `nvidia/nemotron-3.5-super-vl-120b-a12b` | Model used by deep analysis Agent |
-| `QUICK_THINK_LLM` | `nvidia/nemotron-3.5-super-vl-120b-a12b` | Model used by quick analysis Agent |
-| `NEMOTRON_MODEL` | `nvidia/nemotron-3.5-super-vl-120b-a12b` | Nemotron model name |
+| `DEEP_THINK_LLM` | `***` | Model used by deep analysis Agent |
+| `QUICK_THINK_LLM` | `***` | Model used by quick analysis Agent |
+| `NEMOTRON_MODEL` | `***` | Nemotron model name |
 | `NEMOTRON_BASE_URL` | `https://integrate.api.nvidia.com/v1` | Nemotron API endpoint (NVIDIA or OpenRouter) |
 | `BACKEND_URL` | — | LLM backend API URL (legacy, for Agnes/deepseek compatibility) |
 | `MAX_DEBATE_ROUNDS` | `1` | Max long-short debate rounds, 0 = no debate |
@@ -221,7 +221,7 @@ BAOSTOCK_SLEEP_SEC=1.0         # baostock request interval (seconds)
 
 | Variable | Default | Description |
 |------|--------|------|
-| `KRONOS_MODEL` | `kronos-base` | Model name, must match local path |
+| `KRONOS_MODEL` | `***` | Model name, must match local path |
 | `KRONOS_TOKENIZER` | `kronos-Tokenizer-base` | Tokenizer name |
 | `KRONOS_DEVICE` | `cpu` | Inference device, `cpu` or `cuda:0` |
 | `KRONOS_LOOKBACK` | `400` | Number of historical K-lines for prediction |
@@ -383,7 +383,7 @@ risk:
 sample_count:  5
 pred_len:      30
 lookback:      400
-model_name:    kronos-base
+model_name:    ***
 device:        cpu
 T:             1.0
 top_p:         0.9
@@ -596,8 +596,8 @@ Each analysis job automatically records a complete version snapshot:
   "run_id": "20260811-143022-001",
   "data_version": "baostock-2026-08-11",
   "model_versions": {
-    "kronos": "kronos-kronos-base-kronos-Tokenizer-base-cpu",
-    "llm": "nemotron/nemotron-3.5-super-vl-120b-a12b+nemotron-3.5-super-vl-120b-a12b"
+    "kronos": "kronos-***-kronos-Tokenizer-base-cpu",
+    "llm": "nemotron/***+***"
   },
   "prompt_version": "ta-v1r1-chinese",
   "strategy_version": "0.1.0",

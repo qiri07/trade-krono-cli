@@ -163,11 +163,11 @@ DEEPSEEK_API_KEY=sk-xxx
 
 # ── LLM 行为配置 ────────────────────────────────────────
 LLM_PROVIDER=nemotron           # 默认 LLM 供应商：nemotron / deepseek / openai / anthropic / minimax / agnes
-DEEP_THINK_LLM=nvidia/nemotron-3.5-super-vl-120b-a12b  # 深度思考模型
-QUICK_THINK_LLM=nvidia/nemotron-3.5-super-vl-120b-a12b  # 快速思考模型
+DEEP_THINK_LLM=***  # 深度思考模型
+QUICK_THINK_LLM=***  # 快速思考模型
 
 # Nemotron 专用配置
-NEMOTRON_MODEL=nvidia/nemotron-3.5-super-vl-120b-a12b
+NEMOTRON_MODEL=***
 NEMOTRON_BASE_URL=https://integrate.api.nvidia.com/v1  # NVIDIA API 端点
 # NEMOTRON_BASE_URL=https://openrouter.ai/api/v1  # 备选：通过 OpenRouter
 
@@ -177,7 +177,7 @@ CHECKPOINT_ENABLED=true        # 启用检查点（跳过已完成分析）
 OUTPUT_LANGUAGE=Chinese        # 报告输出语言
 
 # ── Kronos 配置 ─────────────────────────────────────────
-KRONOS_MODEL=kronos-base       # 模型名称
+KRONOS_MODEL=***       # 模型名称
 KRONOS_TOKENIZER=kronos-Tokenizer-base  # Tokenizer 名称
 KRONOS_DEVICE=cpu              # cpu / cuda:0（需要 GPU）
 KRONOS_LOOKBACK=400            # 历史 K 线回看长度
@@ -206,9 +206,9 @@ BAOSTOCK_SLEEP_SEC=1.0         # baostock 请求间隔（秒）
 | 变量 | 默认值 | 说明 |
 |------|--------|------|
 | `LLM_PROVIDER` | `nemotron` | 默认供应商：nemotron / deepseek / openai / anthropic / minimax / agnes |
-| `DEEP_THINK_LLM` | `nvidia/nemotron-3.5-super-vl-120b-a12b` | 深度分析 Agent 使用的模型 |
-| `QUICK_THINK_LLM` | `nvidia/nemotron-3.5-super-vl-120b-a12b` | 快速分析 Agent 使用的模型 |
-| `NEMOTRON_MODEL` | `nvidia/nemotron-3.5-super-vl-120b-a12b` | Nemotron 模型名称 |
+| `DEEP_THINK_LLM` | `***` | 深度分析 Agent 使用的模型 |
+| `QUICK_THINK_LLM` | `***` | 快速分析 Agent 使用的模型 |
+| `NEMOTRON_MODEL` | `***` | Nemotron 模型名称 |
 | `NEMOTRON_BASE_URL` | `https://integrate.api.nvidia.com/v1` | Nemotron API 端点（NVIDIA 或 OpenRouter） |
 | `BACKEND_URL` | — | LLM 后端 API 地址（兼容旧配置，用于 Agnes/deepseek） |
 | `MAX_DEBATE_ROUNDS` | `1` | 多空辩论最大轮次，0 表示不辩论 |
@@ -220,7 +220,7 @@ BAOSTOCK_SLEEP_SEC=1.0         # baostock 请求间隔（秒）
 
 | 变量 | 默认值 | 说明 |
 |------|--------|------|
-| `KRONOS_MODEL` | `kronos-base` | 模型名称，需与本地路径一致 |
+| `KRONOS_MODEL` | `***` | 模型名称，需与本地路径一致 |
 | `KRONOS_TOKENIZER` | `kronos-Tokenizer-base` | Tokenizer 名称 |
 | `KRONOS_DEVICE` | `cpu` | 推理设备，`cpu` 或 `cuda:0` |
 | `KRONOS_LOOKBACK` | `400` | 用于预测的历史 K 线根数 |
@@ -408,7 +408,7 @@ risk:
 sample_count:      5
 pred_len:          30
 lookback:          400
-model_name:        kronos-base
+model_name:        ***
 device:            cpu
 T:                 1.0
 top_p:             0.9
@@ -648,8 +648,8 @@ trade-krono-cli sync-universe --no-progress
   "run_id": "20260811-143022-001",
   "data_version": "baostock-2026-08-11",
   "model_versions": {
-    "kronos": "kronos-kronos-base-kronos-Tokenizer-base-cpu",
-    "llm": "nemotron/nemotron-3.5-super-vl-120b-a12b+nemotron-3.5-super-vl-120b-a12b"
+    "kronos": "kronos-***-kronos-Tokenizer-base-cpu",
+    "llm": "nemotron/***+***"
   },
   "prompt_version": "ta-v1r1-chinese",
   "strategy_version": "0.1.0",
@@ -1545,8 +1545,8 @@ InvestmentDecision(signal, confidence, expected_return, thesis, risks, ...)
 | `SKIP_KRONOS` | `false` | 是否跳过 Kronos 预测 |
 | `OUTPUT_LANGUAGE` | `Chinese` | 报告语言 |
 | `LLM_PROVIDER` | `nemotron` | LLM 提供商（nemotron / deepseek / openai / anthropic / minimax / agnes） |
-| `DEEP_THINK_LLM` | `nvidia/nemotron-3.5-super-vl-120b-a12b` | 深度思考模型 |
-| `QUICK_THINK_LLM` | `nvidia/nemotron-3.5-super-vl-120b-a12b` | 快速思考模型 |
+| `DEEP_THINK_LLM` | `***` | 深度思考模型 |
+| `QUICK_THINK_LLM` | `***` | 快速思考模型 |
 | `NEMOTRON_BASE_URL` | `https://integrate.api.nvidia.com/v1` | Nemotron API 端点 |
 | `BACKEND_URL` | — | LLM 后端 API 地址（兼容旧配置） |
 | `ANALYSIS_TIMEOUT_MINUTES` | `30` | 分析超时时间 |

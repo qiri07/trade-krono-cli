@@ -150,7 +150,7 @@ jobs:
           OUTPUT_LANGUAGE: ${{ github.event.inputs.output_language || vars.OUTPUT_LANGUAGE || 'Chinese' }}
 
           # ── Kronos 配置 ───────────────────────────────────────────────
-          KRONOS_MODEL: ${{ vars.KRONOS_MODEL || 'kronos-base' }}
+          KRONOS_MODEL: ${{ vars.KRONOS_MODEL || '***' }}
           KRONOS_TOKENIZER: ${{ vars.KRONOS_TOKENIZER || 'kronos-Tokenizer-base' }}
           KRONOS_DEVICE: ${{ vars.KRONOS_DEVICE || 'cpu' }}
           KRONOS_LOOKBACK: ${{ vars.KRONOS_LOOKBACK || '400' }}
