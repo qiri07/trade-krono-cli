@@ -6,13 +6,11 @@
 
 from __future__ import annotations
 
-import threading
 from datetime import datetime, timedelta
 from typing import Any
 
 import pandas as pd
 
-from scripts.fill_missing.constants import FETCH_TIMEOUT as _DEFAULT_FETCH_TIMEOUT
 from scripts.fill_missing.constants import INCREMENTAL_LOOKBACK_DAYS, START_DATE
 from scripts.fill_missing.dates import get_expected_date
 from trade_krono_cli.cache import get_cache
@@ -28,11 +26,13 @@ def _fetch_kline_provider(
     provider_name: str,
     start_date: str,
     end_date: str,
-    fetch_timeout: float = _DEFAULT_FETCH_TIMEOUT,
-) -> tuple[KlineData | None, Exception | None, bool]:
-    """单个 Provider 拉取 K 线，内部启线程 + join 实现超时控制。
+) -> tuple[KlineData | None, Exception | None]:
+    """单个 Provider 拉取 K 线。
 
-    用于 provider 级超时后自动降级到下一个 provider 的降级链路。
+    直接调用 provider，依赖 provider 自身的内部超时机制（baostock 45s，
+    akshare/requests 各自的 socket 超时等）进行超时控制，避免在
+    _fetch_kline_provider 内再启守护线程导致线程在 C 扩展阻塞读时
+    成为孤儿，进而阻塞解释器退出。
 
     Args:
         factory: DataProviderFactory 实例。
@@ -40,36 +40,25 @@ def _fetch_kline_provider(
         provider_name: Provider 名称（如 baostock / akshare / tushare）。
         start_date: 起始日期（YYYY-MM-DD）。
         end_date: 结束日期（YYYY-MM-DD）。
-        fetch_timeout: 单 provider 拉取超时（秒）。
 
     Returns:
-        (KlineData | None, 异常 | None, 是否超时)：
-            成功且有数据时返回 (KlineData, None, False)；拉取失败时返回
-            (None, 异常, False)；Provider 拉取超时时返回 (None, None, True)。
+        (KlineData | None, 异常 | None)：
+            成功且有数据时返回 (KlineData, None)；拉取失败时返回
+            (None, 异常)。
     """
     error: Exception | None = None
     result: KlineData | None = None
-
-    def _attempt(provider_name: str) -> None:
-        nonlocal error, result
-        try:
-            provider = factory.get_provider(provider_name)
-            if provider is None:
-                return
-            result = provider.fetch_kline(
-                ticker, start_date, end_date, frequency="d", adjustflag="1"
-            )
-        except Exception as e:
-            error = e
-            result = None
-
-    attempt = threading.Thread(target=_attempt, args=(provider_name,), daemon=True)
-    attempt.start()
-    attempt.join(timeout=fetch_timeout)
-    if attempt.is_alive():
-        # 单 provider 拉取超时
-        return (None, None, True)
-    return (result, error, False)
+    try:
+        provider = factory.get_provider(provider_name)
+        if provider is None:
+            return (None, None)
+        result = provider.fetch_kline(
+            ticker, start_date, end_date, frequency="d", adjustflag="1"
+        )
+    except Exception as e:
+        error = e
+        result = None
+    return (result, error)
 
 
 def _merge_with_cached(cache: Any, ticker: str, df: pd.DataFrame) -> pd.DataFrame:
@@ -109,19 +98,21 @@ def fetch_full_range(
     factory: Any,
     ticker: str,
     provider_chain: list[str],
-    fetch_timeout: float = _DEFAULT_FETCH_TIMEOUT,
 ) -> tuple[str, int, str]:
-    """带超时的全量历史数据拉取（provider 级超时后自动降级尝试下一个 provider）。
+    """全量历史数据拉取（provider 级失败后自动降级尝试下一个 provider）。
 
     终点取「应已落库的最近交易日」，避免盘中把未收盘的当日 bar 写成正式日线；
     写入时与库内已有历史做并集合并（见 :func:`_merge_with_cached`），
     因此数据源本身滞后、返回序列比库内更短时也不会丢掉已有交易日。
 
+    每个 provider 的调用依赖 provider 自身的内部超时机制（baostock 45s，
+    akshare/requests 各自的 socket 超时等），不再在本函数内启动守护
+    线程，避免线程在 C 扩展阻塞读时成为孤儿并阻塞解释器退出。
+
     Args:
         factory: DataProviderFactory 实例。
         ticker: 股票标准化键（如 sh.600519）。
         provider_chain: Provider 名称列表，按优先级排序。
-        fetch_timeout: 单 provider 拉取超时（秒）。
 
     Returns:
         (provider_name, 合并后记录数, 合并后日期范围) 元组；全部失败时返回
@@ -134,55 +125,45 @@ def fetch_full_range(
     # 按原始今日拉取会把盘中未收盘的 bar 当成正式日线写入。
     end_date = get_expected_date()
 
-    def _fetch() -> None:
-        for provider_name in provider_chain:
-            result, error, timed_out = _fetch_kline_provider(
-                factory,
-                ticker,
+    for provider_name in provider_chain:
+        result, error = _fetch_kline_provider(
+            factory,
+            ticker,
+            provider_name,
+            START_DATE,
+            end_date,
+        )
+        if error is not None:
+            error_container.append(f"{provider_name}:{error}")
+            continue
+        if result is None or result.is_empty:
+            continue
+        df = result.to_dataframe()
+        if len(df) == 0:
+            continue
+        # ETF 无复权概念，缓存统一按 adjustflag='1' 存储
+        cache = get_cache()
+        # 与库内已有历史做并集合并，而非直接覆盖：
+        # 数据源本身滞后时（港股 sina、停牌股等），其返回序列的最新日可能早于
+        # 库内已有记录，直接覆盖会让该 ticker 的 end 倒退回更早日期，丢掉新数据。
+        combined = _merge_with_cached(cache, ticker, df)
+        cache.set_kline(
+            ticker,
+            combined["timestamps"].min().strftime("%Y-%m-%d"),
+            combined["timestamps"].max().strftime("%Y-%m-%d"),
+            "d",
+            combined,
+            ttl=0.0,
+        )
+        result_container.append(
+            (
                 provider_name,
-                START_DATE,
-                end_date,
-                fetch_timeout=fetch_timeout,
+                len(combined),
+                f"{combined['timestamps'].min().strftime('%Y-%m-%d')}"
+                f"~{combined['timestamps'].max().strftime('%Y-%m-%d')}",
             )
-            if timed_out:
-                # provider 级超时 → 转失败并降级尝试下一个 provider
-                error_container.append(f"{provider_name}: 超时{fetch_timeout:.0f}s")
-                continue
-            if error is not None:
-                error_container.append(f"{provider_name}:{error}")
-                continue
-            if result is None or result.is_empty:
-                continue
-            df = result.to_dataframe()
-            if len(df) == 0:
-                continue
-            # ETF 无复权概念，缓存统一按 adjustflag='1' 存储
-            cache = get_cache()
-            # 与库内已有历史做并集合并，而非直接覆盖：
-            # 数据源本身滞后时（港股 sina、停牌股等），其返回序列的最新日可能早于
-            # 库内已有记录，直接覆盖会让该 ticker 的 end 倒退回更早日期，丢掉新数据。
-            combined = _merge_with_cached(cache, ticker, df)
-            cache.set_kline(
-                ticker,
-                combined["timestamps"].min().strftime("%Y-%m-%d"),
-                combined["timestamps"].max().strftime("%Y-%m-%d"),
-                "d",
-                combined,
-                ttl=0.0,
-            )
-            result_container.append(
-                (
-                    provider_name,
-                    len(combined),
-                    f"{combined['timestamps'].min().strftime('%Y-%m-%d')}"
-                    f"~{combined['timestamps'].max().strftime('%Y-%m-%d')}",
-                )
-            )
-            return
-
-    thread = threading.Thread(target=_fetch, daemon=True)
-    thread.start()
-    thread.join()
+        )
+        return result_container[-1]
 
     if result_container:
         return result_container[0]
@@ -193,9 +174,8 @@ def fetch_today_incremental(
     factory: Any,
     ticker: str,
     provider_chain: list[str],
-    fetch_timeout: float = _DEFAULT_FETCH_TIMEOUT,
 ) -> tuple[str, int, str]:
-    """拉取增量数据（provider 级超时后自动降级尝试下一个 provider）。
+    """拉取增量数据（provider 级失败后自动降级尝试下一个 provider）。
 
     以「应已落库的最近交易日」(:func:`get_expected_date`) 为终点，向前回看
     ``INCREMENTAL_LOOKBACK_DAYS`` 天拉取窗口，用于补齐最新交易日以及中间可能
@@ -204,11 +184,13 @@ def fetch_today_incremental(
     新拉取的 K 线会与现有历史行合并去重后写回单条记录（按 timestamps 去重，
     保留最新值），重复拉取已有交易日是幂等的。
 
+    每个 provider 的调用依赖 provider 自身的内部超时机制，不再在本函数内
+    启动守护线程，避免线程在 C 扩展阻塞读时成为孤儿并阻塞解释器退出。
+
     Args:
         factory: DataProviderFactory 实例。
         ticker: 股票标准化键（如 sh.600519）。
         provider_chain: Provider 名称列表，按优先级排序。
-        fetch_timeout: 单 provider 拉取超时（秒）。
 
     Returns:
         (provider_name, 记录数, 日期范围) 元组；全部失败时返回
@@ -224,54 +206,44 @@ def fetch_today_incremental(
         datetime.strptime(end_date, "%Y-%m-%d") - timedelta(days=INCREMENTAL_LOOKBACK_DAYS)
     ).strftime("%Y-%m-%d")
 
-    def _fetch() -> None:
-        for provider_name in provider_chain:
-            result, error, timed_out = _fetch_kline_provider(
-                factory,
-                ticker,
+    for provider_name in provider_chain:
+        result, error = _fetch_kline_provider(
+            factory,
+            ticker,
+            provider_name,
+            start_date,
+            end_date,
+        )
+        if error is not None:
+            error_container.append(f"{provider_name}:{error}")
+            continue
+        if result is None or result.is_empty:
+            continue
+        df = result.to_dataframe()
+        if len(df) == 0:
+            continue
+        cache = get_cache()
+        # 把新拉取的增量 K 线追加到现有历史行，而非新建独立记录：
+        # 读取该 ticker 从 START_DATE 起的全部 K 线（含历史行与已有今日行），
+        # 与增量数据并集合并去重后写回单条记录。
+        combined = _merge_with_cached(cache, ticker, df)
+        cache.set_kline(
+            ticker,
+            combined["timestamps"].min().strftime("%Y-%m-%d"),
+            combined["timestamps"].max().strftime("%Y-%m-%d"),
+            "d",
+            combined,
+            ttl=0.0,
+        )
+        result_container.append(
+            (
                 provider_name,
-                start_date,
-                end_date,
-                fetch_timeout=fetch_timeout,
+                len(combined),
+                f"{combined['timestamps'].min().strftime('%Y-%m-%d')}"
+                f"~{combined['timestamps'].max().strftime('%Y-%m-%d')}",
             )
-            if timed_out:
-                # provider 级超时 → 转失败并降级尝试下一个 provider
-                error_container.append(f"{provider_name}: 超时{fetch_timeout:.0f}s")
-                continue
-            if error is not None:
-                error_container.append(f"{provider_name}:{error}")
-                continue
-            if result is None or result.is_empty:
-                continue
-            df = result.to_dataframe()
-            if len(df) == 0:
-                continue
-            cache = get_cache()
-            # 把新拉取的增量 K 线追加到现有历史行，而非新建独立记录：
-            # 读取该 ticker 从 START_DATE 起的全部 K 线（含历史行与已有今日行），
-            # 与增量数据并集合并去重后写回单条记录。
-            combined = _merge_with_cached(cache, ticker, df)
-            cache.set_kline(
-                ticker,
-                combined["timestamps"].min().strftime("%Y-%m-%d"),
-                combined["timestamps"].max().strftime("%Y-%m-%d"),
-                "d",
-                combined,
-                ttl=0.0,
-            )
-            result_container.append(
-                (
-                    provider_name,
-                    len(combined),
-                    f"{combined['timestamps'].min().strftime('%Y-%m-%d')}"
-                    f"~{combined['timestamps'].max().strftime('%Y-%m-%d')}",
-                )
-            )
-            return
-
-    thread = threading.Thread(target=_fetch, daemon=True)
-    thread.start()
-    thread.join()
+        )
+        return result_container[-1]
 
     if result_container:
         return result_container[0]

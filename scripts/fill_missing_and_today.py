@@ -64,7 +64,6 @@ from scripts.fill_missing import (  # noqa: E402
 )
 from trade_krono_cli.data_providers.factory import get_data_factory  # noqa: F401, E402
 
-# FETCH_TIMEOUT 作为模块级变量，以便测试通过 monkeypatch.setattr 修改
 FETCH_TIMEOUT = _DEFAULT_FETCH_TIMEOUT
 
 
@@ -74,10 +73,10 @@ def _fetch_kline_provider(
     provider_name: str,
     start_date: str,
     end_date: str,
-) -> tuple[Any | None, Exception | None, bool]:
-    """兼容层包装：从 fmat.FETCH_TIMEOUT 获取超时值，以便测试可 monkeypatch。"""
+) -> tuple[Any | None, Exception | None]:
+    """兼容层包装：直接调用 fmat._fetch_kline_provider（provider 自身控制超时）。"""
     return _inner_fetch_kline_provider(
-        factory, ticker, provider_name, start_date, end_date, fetch_timeout=FETCH_TIMEOUT
+        factory, ticker, provider_name, start_date, end_date
     )
 
 
@@ -86,8 +85,8 @@ def fetch_full_range(
     ticker: str,
     provider_chain: list[str],
 ) -> tuple[str, int, str]:
-    """兼容层包装：从 fmat.FETCH_TIMEOUT 获取超时值。"""
-    return _inner_fetch_full_range(factory, ticker, provider_chain, fetch_timeout=FETCH_TIMEOUT)
+    """兼容层包装：直接调用 fmat.fetch_full_range（provider 自身控制超时）。"""
+    return _inner_fetch_full_range(factory, ticker, provider_chain)
 
 
 def fetch_today_incremental(
@@ -95,9 +94,9 @@ def fetch_today_incremental(
     ticker: str,
     provider_chain: list[str],
 ) -> tuple[str, int, str]:
-    """兼容层包装：从 fmat.FETCH_TIMEOUT 获取超时值。"""
+    """兼容层包装：直接调用 fmat.fetch_today_incremental（provider 自身控制超时）。"""
     return _inner_fetch_today_incremental(
-        factory, ticker, provider_chain, fetch_timeout=FETCH_TIMEOUT
+        factory, ticker, provider_chain
     )
 
 

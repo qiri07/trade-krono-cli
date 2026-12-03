@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import time
 import warnings
 from datetime import datetime
 from types import SimpleNamespace
@@ -261,7 +260,7 @@ class TestFetchKlineProvider:
     """_fetch_kline_provider：单 provider 拉取 + 超时 / 异常处理。"""
 
     def test_success_returns_data(self, monkeypatch) -> None:
-        """正常拉取成功时返回 (KlineData, None, False)，不标记超时。"""
+        """正常拉取成功时返回 (KlineData, None)。"""
 
         class _OkProvider:
             def fetch_kline(
@@ -275,18 +274,17 @@ class TestFetchKlineProvider:
                 return _make_kline()
 
         factory = SimpleNamespace(get_provider=lambda name: _OkProvider())
-        result, error, timed_out = fmat._fetch_kline_provider(
+        result, error = fmat._fetch_kline_provider(
             factory, "sh.600519", "baostock", "2020-01-01", "2026-10-30"
         )
-        assert timed_out is False
         assert error is None
         assert result is not None
         assert result.is_empty is False
 
-    def test_timeout_returns_timed_out(self, monkeypatch) -> None:
-        """fetch_kline 挂起超过 FETCH_TIMEOUT 时返回 (None, None, True)。"""
+    def test_empty_result_returns_none(self, monkeypatch) -> None:
+        """provider 返回 None 时，直接返回 (None, None)，不标记超时。"""
 
-        class _HangProvider:
+        class _EmptyProvider:
             def fetch_kline(
                 self,
                 ticker: str,
@@ -295,20 +293,17 @@ class TestFetchKlineProvider:
                 frequency: str = "d",
                 adjustflag: str = "1",
             ) -> KlineData | None:
-                time.sleep(5)
                 return None
 
-        factory = SimpleNamespace(get_provider=lambda name: _HangProvider())
-        monkeypatch.setattr(fmat, "FETCH_TIMEOUT", 0.05)
-        result, error, timed_out = fmat._fetch_kline_provider(
+        factory = SimpleNamespace(get_provider=lambda name: _EmptyProvider())
+        result, error = fmat._fetch_kline_provider(
             factory, "sh.600519", "baostock", "2020-01-01", "2026-10-30"
         )
-        assert timed_out is True
-        assert result is None
         assert error is None
+        assert result is None
 
     def test_exception_returns_error(self, monkeypatch) -> None:
-        """fetch_kline 抛异常时返回 (None, 异常, False)，不误判为超时。"""
+        """fetch_kline 抛异常时返回 (None, 异常)。"""
 
         class _FailProvider:
             def fetch_kline(
@@ -322,10 +317,9 @@ class TestFetchKlineProvider:
                 raise RuntimeError("boom")
 
         factory = SimpleNamespace(get_provider=lambda name: _FailProvider())
-        result, error, timed_out = fmat._fetch_kline_provider(
+        result, error = fmat._fetch_kline_provider(
             factory, "sh.600519", "baostock", "2020-01-01", "2026-10-30"
         )
-        assert timed_out is False
         assert error is not None
         assert result is None
 
@@ -333,10 +327,10 @@ class TestFetchKlineProvider:
 class TestFetchFullRangeFallback:
     """fetch_full_range：provider 级超时 / 异常后自动降级到下一个 provider。"""
 
-    def test_falls_back_to_next_provider_on_timeout(self, monkeypatch) -> None:
-        """provider 1 超时 → 自动降级尝试 provider 2，成功则返回 provider 2 结果。"""
+    def test_falls_back_to_next_provider_on_empty(self, monkeypatch) -> None:
+        """provider 1 返回空 → 自动降级尝试 provider 2，成功则返回 provider 2 结果。"""
 
-        class _HangProvider:
+        class _EmptyProvider:
             def fetch_kline(
                 self,
                 ticker: str,
@@ -345,7 +339,6 @@ class TestFetchFullRangeFallback:
                 frequency: str = "d",
                 adjustflag: str = "1",
             ) -> KlineData | None:
-                time.sleep(5)
                 return None
 
         class _OkProvider:
@@ -360,17 +353,16 @@ class TestFetchFullRangeFallback:
                 return _make_kline()
 
         factory = SimpleNamespace(
-            get_provider=lambda name: _HangProvider() if name == "hang" else _OkProvider()
+            get_provider=lambda name: _EmptyProvider() if name == "empty" else _OkProvider()
         )
-        monkeypatch.setattr(fmat, "FETCH_TIMEOUT", 0.05)
-        provider, n_rows, detail = fmat.fetch_full_range(factory, "sh.600519", ["hang", "ok"])
+        provider, n_rows, detail = fmat.fetch_full_range(factory, "sh.600519", ["empty", "ok"])
         assert provider == "ok"
         assert n_rows == 1
 
-    def test_all_providers_timeout_marks_failed(self, monkeypatch) -> None:
-        """所有 provider 均超时时，fetch_full_range 返回 failed。"""
+    def test_all_providers_empty_marks_failed(self, monkeypatch) -> None:
+        """所有 provider 均返回空时，fetch_full_range 返回 failed。"""
 
-        class _HangProvider:
+        class _EmptyProvider:
             def fetch_kline(
                 self,
                 ticker: str,
@@ -379,15 +371,13 @@ class TestFetchFullRangeFallback:
                 frequency: str = "d",
                 adjustflag: str = "1",
             ) -> KlineData | None:
-                time.sleep(5)
                 return None
 
-        factory = SimpleNamespace(get_provider=lambda name: _HangProvider())
-        monkeypatch.setattr(fmat, "FETCH_TIMEOUT", 0.05)
-        provider, n_rows, detail = fmat.fetch_full_range(factory, "sh.600519", ["hang"])
+        factory = SimpleNamespace(get_provider=lambda name: _EmptyProvider())
+        provider, n_rows, detail = fmat.fetch_full_range(factory, "sh.600519", ["empty"])
         assert provider == "failed"
         assert n_rows == 0
-        assert "超时" in detail
+        assert detail == "无结果"
 
 
 class TestFetchTodayIncrementalFallback:
@@ -427,10 +417,10 @@ class TestFetchTodayIncrementalFallback:
         assert provider == "ok"
         assert n_rows == 1
 
-    def test_falls_back_to_next_provider_on_timeout(self, monkeypatch) -> None:
-        """provider 1 超时 → 自动降级尝试 provider 2，成功则返回 provider 2 结果。"""
+    def test_falls_back_to_next_provider_on_empty(self, monkeypatch) -> None:
+        """provider 1 返回空 → 自动降级尝试 provider 2，成功则返回 provider 2 结果。"""
 
-        class _HangProvider:
+        class _EmptyProvider:
             def fetch_kline(
                 self,
                 ticker: str,
@@ -439,7 +429,6 @@ class TestFetchTodayIncrementalFallback:
                 frequency: str = "d",
                 adjustflag: str = "1",
             ) -> KlineData | None:
-                time.sleep(5)
                 return None
 
         class _OkProvider:
@@ -454,11 +443,10 @@ class TestFetchTodayIncrementalFallback:
                 return _make_kline()
 
         factory = SimpleNamespace(
-            get_provider=lambda name: _HangProvider() if name == "hang" else _OkProvider()
+            get_provider=lambda name: _EmptyProvider() if name == "empty" else _OkProvider()
         )
-        monkeypatch.setattr(fmat, "FETCH_TIMEOUT", 0.05)
         provider, n_rows, detail = fmat.fetch_today_incremental(
-            factory, "sh.600018", ["hang", "ok"]
+            factory, "sh.600018", ["empty", "ok"]
         )
         assert provider == "ok"
         assert n_rows == 1
