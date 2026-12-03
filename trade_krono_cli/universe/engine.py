@@ -1,7 +1,9 @@
 """Universe Engine — 多阶段 A 股市场范围发现与过滤。
 
 编排流程：
-  Provider.get_universe()           → ~5300 A 股
+  Provider.get_universe()           → ~5300 A 股（只含实时 + 估值字段）
+      ↓
+  _merge_with_metadata()             → metadata.json 补全稳定字段（全局加载一次）
       ↓
   StaticFilterStage                 → 排除 ST/停牌/次新   ~4500
       ↓
@@ -10,6 +12,13 @@
   FactorFilterStage                 → 排除低流动性        ~500
       ↓
   list[str]                         → 送入 TA / Kronos
+
+数据源分层（单一来源，不重复拉取）：
+  Provider（API 每次拉取，不缓存）：
+    price, volume, volume_ratio, turnover_rate  ← 实时变动
+    pe, pb, market_cap                          ← 日频变动
+  metadata.json（全局加载一次，24h TTL）：
+    name, industry, is_st, ipo_date, dividend_yield  ← 低频变动
 """
 
 from __future__ import annotations
@@ -47,6 +56,11 @@ class UniverseEngine:
 
     通过多阶段管道从全市场 A 股中逐层过滤，最终产出让 TA/Kronos 消费的股票列表。
 
+    数据源分层：
+      - Provider 只填充实时 + 估值字段（API 每次拉取，不缓存）
+      - metadata.json 全局加载一次（24h TTL），填充稳定字段
+      - 两层合并后不再重复拉取
+
     用法：
         engine = UniverseEngine.from_config(filter_config)
         tickers = engine.run(eval_date="2026-08-13")
@@ -57,7 +71,7 @@ class UniverseEngine:
         provider: UniverseProvider,
         stages: list,  # list[FilterStage]
         cache_dir: Path | None = None,
-        cache_ttl_hours: int = 4,
+        cache_ttl_hours: int = 24,
     ) -> None:
         self._provider = provider
         self._stages = stages
@@ -72,7 +86,7 @@ class UniverseEngine:
         filter_config: FilterConfig,
         universe_source: str = "akshare",
         cache_dir: Path | None = None,
-        cache_ttl_hours: int = 4,
+        cache_ttl_hours: int = 24,
     ) -> UniverseEngine:
         """从 FilterConfig 构建 UniverseEngine。
 
@@ -85,7 +99,7 @@ class UniverseEngine:
         cache_dir : Path, optional
             缓存目录
         cache_ttl_hours : int
-            缓存有效期（小时）
+            缓存有效期（小时），默认 24
 
         """
         provider = get_universe_provider(
@@ -183,6 +197,9 @@ class UniverseEngine:
             logger.warning("UniverseProvider 返回空列表")
             return []
 
+        # metadata 优先：用本地 metadata.json 补全稳定字段（全局加载一次）
+        tickets = self._merge_with_metadata(tickets)
+
         logger.info(f"🚀 UniverseEngine: 初始市场 {len(tickets)} 只 A 股")
 
         for stage in self._stages:
@@ -198,6 +215,77 @@ class UniverseEngine:
 
         logger.info(f"✅ UniverseEngine 完成: {len(tickets)} 只股票进入候选池")
         return tickers
+
+    def _merge_with_metadata(self, tickets: list) -> list:
+        """用 metadata.json 补全 ticket 中的稳定字段。
+
+        数据源分层（单一来源，不重复拉取）：
+          - metadata 字段（name, industry, is_st, ipo_date, dividend_yield）：
+            metadata.json 为唯一来源，全局加载一次，24h TTL
+          - Provider 字段（price, volume, volume_ratio, turnover_rate, pe, pb, market_cap）：
+            API 每次拉取，不缓存
+
+        Args:
+            tickets: Provider 返回的原始 ticket 列表（稳定字段为空）。
+
+        Returns:
+            合并后的 ticket 列表（原地修改）。
+        """
+        try:
+            from scripts._utils.metadata import load_metadata_index
+
+            metadata = load_metadata_index()
+        except Exception as exc:
+            logger.debug(f"metadata 加载失败，跳过合并: {exc}")
+            return tickets
+
+        if not metadata:
+            return tickets
+
+        merged_count = 0
+        for ticket in tickets:
+            bare = ticket.ticker.split(".")[-1]
+            meta = metadata.get(ticket.ticker) or metadata.get(bare) or {}
+            if not isinstance(meta, dict):
+                continue
+
+            changed = False
+
+            # ── 稳定字段：metadata 为唯一来源 ──
+            meta_name = meta.get("name")
+            if isinstance(meta_name, str) and meta_name and not ticket.name:
+                ticket.name = meta_name
+                changed = True
+
+            meta_industry = meta.get("industry")
+            if isinstance(meta_industry, str) and meta_industry and not ticket.industry:
+                ticket.industry = meta_industry
+                changed = True
+
+            meta_is_st = meta.get("is_st")
+            if isinstance(meta_is_st, bool) and meta_is_st and not ticket.is_st:
+                ticket.is_st = True
+                changed = True
+
+            meta_ipo = meta.get("ipo_date")
+            if isinstance(meta_ipo, str) and meta_ipo and not ticket.ipo_date:
+                ticket.ipo_date = meta_ipo
+                changed = True
+
+            meta_div = meta.get("dividend_yield")
+            if meta_div is not None and ticket.dividend_yield is None:
+                div_val = _safe_float(meta_div)
+                if div_val is not None:
+                    ticket.dividend_yield = div_val
+                    changed = True
+
+            if changed:
+                merged_count += 1
+
+        if merged_count:
+            logger.info(f"📦 metadata 合并: {merged_count}/{len(tickets)} 只补全了稳定字段")
+
+        return tickets
 
     def _cache_requires_refresh(self) -> bool:
         """判断当前过滤配置是否需要跳过缓存（依赖 market_cap / volume 数据时）。"""
@@ -282,6 +370,16 @@ def get_universe(
     """
     engine = UniverseEngine.from_config(filter_config, universe_source=universe_source)
     return engine.run(eval_date=eval_date)
+
+
+def _safe_float(value: object) -> float | None:
+    """安全地将 metadata 中的 object 值转为 float，失败返回 None。"""
+    if value is None:
+        return None
+    try:
+        return float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return None
 
 
 def _today_str() -> str:

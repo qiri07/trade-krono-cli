@@ -544,7 +544,7 @@ def _fetch_financial_metrics(
     每只股票最多三次 akshare 调用：
       - 估值历史（stock_value_em）：PE(TTM)/PB/PCF/PS 及其近5年历史分位
       - 财务分析（stock_financial_analysis_indicator）：ROE/资产负债率/扣非净利/经营现金流
-      - 分红历史（stock_history_dividend）：连续分红判断
+      - 分红历史（stock_history_dividend_detail）：连续分红判断
 
     全部失败时返回空字典，不阻断主流程。缺失字段在筛选时视为不通过。
 
@@ -606,7 +606,7 @@ def _fetch_financial_metrics(
 
             # 分红历史：是否连续 3 年分红
             try:
-                df_div = ak.stock_history_dividend(symbol=bare)
+                df_div = ak.stock_history_dividend_detail(symbol=bare)
                 if df_div is not None and not df_div.empty:
                     data["dividend_3y_consecutive"] = _consecutive_dividend_years(
                         df_div, n=3

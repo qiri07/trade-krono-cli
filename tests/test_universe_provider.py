@@ -116,7 +116,9 @@ class TestAkshareGetUniverse:
 
         assert len(tickets) == 2
         by_ticker = {t.ticker: t for t in tickets}
-        assert by_ticker["sh.600519"].name == "贵州茅台"
+        # Provider 只填充实时 + 估值字段；稳定字段（name/industry）由 metadata 合并
+        assert by_ticker["sh.600519"].name == ""  # metadata 负责
+        assert by_ticker["sh.600519"].industry is None  # metadata 负责
         assert by_ticker["sh.600519"].price == 1800.0
         assert by_ticker["sh.600519"].pe == 38.5
         assert by_ticker["sh.600519"].pb == 9.2
@@ -124,7 +126,6 @@ class TestAkshareGetUniverse:
         assert by_ticker["sh.600519"].volume_ratio == 1.2
         assert by_ticker["sh.600519"].turnover_rate == 0.5
         assert by_ticker["sh.600519"].volume == 50000.0
-        assert by_ticker["sh.600519"].industry == "白酒"
         assert by_ticker["sh.600519"].source == "akshare"
 
     def test_get_universe_skips_invalid_codes(self) -> None:
@@ -230,14 +231,14 @@ class TestMootDxFetchQuotesBatch:
             def quotes(self, symbol):
                 return FakeDF()
 
-        industry_map = {"sh.600519": "白酒"}
         provider = MootDxUniverseProvider()
-        tickets = provider._fetch_quotes_batch(FakeQ(), ["sh.600519"], industry_map)
+        tickets = provider._fetch_quotes_batch(FakeQ(), ["sh.600519"])
 
         assert len(tickets) == 1
         assert tickets[0].ticker == "sh.600519"
         assert tickets[0].price == 1800.0
-        assert tickets[0].industry == "白酒"
+        # industry 由 metadata 统一管理，Provider 不再填充
+        assert tickets[0].industry is None
         assert tickets[0].volume == 50000.0
 
     def test_zero_price_skipped(self) -> None:
@@ -256,7 +257,7 @@ class TestMootDxFetchQuotesBatch:
                 return FakeDF()
 
         provider = MootDxUniverseProvider()
-        tickets = provider._fetch_quotes_batch(FakeQ(), ["sh.600519"], {})
+        tickets = provider._fetch_quotes_batch(FakeQ(), ["sh.600519"])
         assert tickets == []
 
     def test_empty_df_returns_empty(self) -> None:
@@ -274,7 +275,7 @@ class TestMootDxFetchQuotesBatch:
                 return FakeDF()
 
         provider = MootDxUniverseProvider()
-        tickets = provider._fetch_quotes_batch(FakeQ(), ["sh.600519"], {})
+        tickets = provider._fetch_quotes_batch(FakeQ(), ["sh.600519"])
         assert tickets == []
 
 
@@ -473,7 +474,7 @@ class TestTongHuaShunUniverseProvider:
 
         assert len(tickets) == 2
         by_ticker = {t.ticker: t for t in tickets}
-        assert by_ticker["sh.600519"].name == "贵州茅台"
+        assert by_ticker["sh.600519"].name == ""  # metadata 负责
         assert by_ticker["sh.600519"].price == 1800.0
         assert by_ticker["sh.600519"].volume == 50000.0
         assert by_ticker["sh.600519"].source == "tonghuashun"
@@ -693,39 +694,6 @@ class TestMootDxGetUniverse:
         assert result[0].ticker == "sh.600519"
         assert result[0].price is None
 
-    def test_fetch_industry_map_with_data(self) -> None:
-        """_fetch_industry_map parses rows correctly."""
-
-        class FakeRS:
-            _rows = [
-                ["sh.600519", "白酒"],
-                ["sz.000858", "食品饮料"],
-                ["sh.600000", ""],  # empty industry
-            ]
-            _idx = 0
-
-            def next(self):
-                ok = self._idx < len(self._rows)
-                if ok:
-                    self._idx += 1
-                return ok
-
-            def get_row_data(self):
-                return list(self._rows[self._idx - 1])
-
-        result = MootDxUniverseProvider._fetch_industry_map(FakeRS())
-        assert result == {"sh.600519": "白酒", "sz.000858": "食品饮料"}
-
-    def test_fetch_industry_map_empty(self) -> None:
-        class FakeRS:
-            def next(self) -> bool:
-                return False
-
-            def get_row_data(self):
-                return []
-
-        result = MootDxUniverseProvider._fetch_industry_map(FakeRS())
-        assert result == {}
 
 
 # ═════════════════════════════════════════════════════════════════════════════

@@ -1,6 +1,13 @@
 """Universe Provider — 全市场股票列表获取接口。
 
 定义 UniverseProvider ABC 以及基于 akshare / mootdx 的实现。
+
+数据源分层（Provider 只负责实时 + 估值字段，稳定字段由 metadata 统一管理）：
+  Provider 负责（实时/日频，每次 API 拉取，不缓存）：
+    - price, volume, volume_ratio, turnover_rate  ← 实时变动
+    - pe, pb, market_cap                          ← 日频变动
+  metadata 负责（低频变动，metadata.json 24h TTL，全局加载一次）：
+    - name, industry, is_st, ipo_date, dividend_yield
 """
 
 from __future__ import annotations
@@ -19,20 +26,30 @@ from loguru import logger
 class UniverseTicket:
     """单只股票的宇宙票。
 
-    来自数据源的原始数据尽量保留在此处，供后续各阶段消费。
+    字段来源分层（单一来源，不重复拉取）：
+      - 实时字段（price / volume / volume_ratio / turnover_rate）：Provider API 每次获取
+      - 估值字段（pe / pb / market_cap）：Provider API 每次获取
+      - 稳定字段（name / industry / is_st / ipo_date / dividend_yield）：metadata.json 统一管理
     """
 
     ticker: str  # 归一化格式: sh.600519 / sz.000858
-    name: str = ""  # 股票名称
+
+    # ── Provider 负责：实时 + 估值字段（API 每次拉取，不缓存）──
     price: float | None = None  # 最新价（元）
     pe: float | None = None  # 市盈率（动态）
     pb: float | None = None  # 市净率
-    market_cap: float | None = None  # 总市值（亿元， akshare 返回单位）
+    market_cap: float | None = None  # 总市值（亿元）
     volume_ratio: float | None = None  # 量比
     turnover_rate: float | None = None  # 换手率（%）
-    volume: float | None = None  # 成交量（手，akshare 单位）
-    industry: str | None = None  # 行业名称（如 "银行"、"食品饮料"）
+    volume: float | None = None  # 成交量（手）
     source: str = ""  # 数据来源标识
+
+    # ── metadata 负责：稳定字段（metadata.json 24h TTL，全局加载一次）──
+    name: str = ""  # 股票名称
+    industry: str | None = None  # 行业名称
+    is_st: bool = False  # 是否 ST / *ST / 退市
+    ipo_date: str | None = None  # 上市日期 YYYY-MM-DD
+    dividend_yield: float | None = None  # 股息率 TTM（%）
 
 
 # ── 抽象基类 ──────────────────────────────────────────────────────────────────
@@ -42,6 +59,7 @@ class UniverseProvider(ABC):
     """全市场股票列表提供者。
 
     子类实现 get_universe() 方法，返回当前 A 股全市场股票列表。
+    Provider 只填充实时 + 估值字段；稳定字段由 Engine 从 metadata.json 合并。
     """
 
     name: str = "base"
@@ -53,7 +71,8 @@ class UniverseProvider(ABC):
         Returns
         -------
         list[UniverseTicket]
-            每只股票一条记录，ticker 已归一化为 sh./sz. 格式
+            每只股票一条记录，ticker 已归一化为 sh./sz. 格式。
+            实时/估值字段由 Provider 填充；稳定字段留空，由 Engine 合并 metadata。
 
         """
         ...
@@ -88,6 +107,7 @@ class AkshareUniverseProvider(UniverseProvider):
 
     使用 ak.stock_zh_a_spot_em() 获取全市场实时行情数据，
     包含 PE/PB/市值/量比/换手率 等字段，供后续阶段直接消费。
+    稳定字段（name/industry/is_st/ipo_date）由 Engine 从 metadata.json 合并。
     """
 
     name = "akshare"
@@ -112,12 +132,11 @@ class AkshareUniverseProvider(UniverseProvider):
                     continue
 
                 ticker = self._code_to_ticker(code)
-                name = str(row.get("名称", ""))
 
+                # 只填充实时 + 估值字段；稳定字段留空由 Engine 合并 metadata
                 tickets.append(
                     UniverseTicket(
                         ticker=ticker,
-                        name=name,
                         price=self._safe_float(row.get("最新价")),
                         pe=self._safe_float(row.get("市盈率-动态")),
                         pb=self._safe_float(row.get("市净率")),
@@ -125,7 +144,6 @@ class AkshareUniverseProvider(UniverseProvider):
                         volume_ratio=self._safe_float(row.get("量比")),
                         turnover_rate=self._safe_float(row.get("换手率")),
                         volume=self._safe_float(row.get("成交量")),
-                        industry=str(row.get("行业", "")) or None,
                         source=self.name,
                     ),
                 )
@@ -180,14 +198,6 @@ class MootDxUniverseProvider(UniverseProvider):
             rs = bs.query_stock_basic()
             raw_codes: list[str] = self._fetch_stock_codes(rs)
 
-            # ── 在同一 session 内批量补充行业数据，避免第二次 login/logout ──────
-            industry_map: dict[str, str] = {}
-            try:
-                ind_rs = bs.query_stock_industry()
-                industry_map = self._fetch_industry_map(ind_rs)
-            except Exception as e:
-                logger.debug(f"baostock 行业查询失败（非致命）: {e}")
-
             bs.logout()
             logger.info(f"📋 Baostock 获取到 {len(raw_codes)} 只 A 股代码")
         except Exception as e:
@@ -208,7 +218,7 @@ class MootDxUniverseProvider(UniverseProvider):
             logger.info(f"📡 MootDx 降级获取: {len(fallback_tickets)} 只 A 股（无行情）")
             return fallback_tickets
 
-        tickets: list[UniverseTicket] = self._fetch_quotes_batch(q, raw_codes, industry_map)
+        tickets: list[UniverseTicket] = self._fetch_quotes_batch(q, raw_codes)
 
         # ── 若 mootdx 返回空结果，降级使用 baostock 原始代码列表 ─────────
         if not tickets and raw_codes:
@@ -238,21 +248,10 @@ class MootDxUniverseProvider(UniverseProvider):
             raw_codes.append(code)
         return raw_codes
 
-    @staticmethod
-    def _fetch_industry_map(rs: Any) -> dict[str, str]:  # noqa: ANN401 — baostock RecordSet，运行时动态类型
-        """从 baostock RecordSet 构建行业映射。"""
-        industry_map: dict[str, str] = {}
-        while rs.next():
-            ind_row = rs.get_row_data()
-            if len(ind_row) > 1 and ind_row[1]:
-                industry_map[ind_row[0]] = str(ind_row[1])
-        return industry_map
-
     def _fetch_quotes_batch(
         self,
-        q: Any,  # noqa: ANN401 — akshare 或 mootdx 的查询对象，运行时动态类型
+        q: Any,  # noqa: ANN401 — mootdx 查询对象，运行时动态类型
         raw_codes: list[str],
-        industry_map: dict[str, str],
     ) -> list[UniverseTicket]:
         """使用 mootdx 批量获取实时行情并构建 UniverseTicket 列表。"""
         tickets: list[UniverseTicket] = []
@@ -280,7 +279,6 @@ class MootDxUniverseProvider(UniverseProvider):
                                     ticker=ticker,
                                     price=price,
                                     volume=self._safe_float(row.get("vol")),
-                                    industry=industry_map.get(ticker),
                                     source=self.name,
                                 ),
                             )
@@ -412,7 +410,6 @@ class TongHuaShunUniverseProvider(UniverseProvider):
                             tickets.append(
                                 UniverseTicket(
                                     ticker=ticker,
-                                    name=item.get("ticker", ""),
                                     price=self._safe_float(item.get("last_price")),
                                     volume=self._safe_float(item.get("volume")),
                                     source=self.name,
