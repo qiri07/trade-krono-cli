@@ -80,6 +80,20 @@ class TestComputeLimitPrices:
         assert up is None
         assert down is None
 
+    def test_st_stock_5pct(self) -> None:
+        """ST 股 ±5%。"""
+        cfg = ConstraintConfig(enable_limit_check=True)
+        up, down = compute_limit_prices(100.0, "sh.600519", config=cfg, is_st=True)
+        assert up == 105.0
+        assert down == 95.0
+
+    def test_st_overrides_gem_20pct(self) -> None:
+        """ST 创业板股仍用 5%（ST 优先于板块 20%）。"""
+        cfg = ConstraintConfig(enable_limit_check=True)
+        up, down = compute_limit_prices(100.0, "sz.300001", config=cfg, is_st=True)
+        assert up == 105.0
+        assert down == 95.0
+
 
 # ═══════════════════════════════════════════════════════
 # check_limit_status
@@ -106,6 +120,13 @@ class TestCheckLimitStatus:
         assert r.allowed is False
         assert r.reason == "LIMIT_DOWN"
         assert r.limit_down_price == 90.0
+
+    def test_st_limit_up_5pct(self) -> None:
+        """ST 股涨停价 105（5%），current=105 → LIMIT_UP。"""
+        r = check_limit_status("sh.600519", current_price=105.0, prev_close=100.0, is_st=True)
+        assert r.allowed is False
+        assert r.reason == "LIMIT_UP"
+        assert r.limit_up_price == 105.0
 
     def test_gem_limit_up(self) -> None:
         """创业板涨停价不同（±20%）。"""

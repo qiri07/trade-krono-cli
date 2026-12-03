@@ -79,6 +79,7 @@ def check_all_constraints(
         config = ConstraintConfig()
 
     # 1. ST 检查
+    is_st = False
     if config.enable_st_filter:
         is_st = check_st_status(ticker, config)
         if is_st:
@@ -91,7 +92,7 @@ def check_all_constraints(
 
     # 2. 涨跌停检查
     if current_price is not None and prev_close is not None:
-        limit_result = check_limit_status(ticker, current_price, prev_close, kline_df, config)
+        limit_result = check_limit_status(ticker, current_price, prev_close, kline_df, config, is_st=is_st)
         if not limit_result.allowed:
             return limit_result
 

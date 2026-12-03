@@ -23,6 +23,7 @@ class ConstraintConfig:
     enable_limit_check: bool = True
     sse_limit_pct: float = 10.0
     szse_limit_pct: float = 20.0
+    st_limit_pct: float = 5.0
     enable_t1: bool = True
     enable_st_filter: bool = True
 

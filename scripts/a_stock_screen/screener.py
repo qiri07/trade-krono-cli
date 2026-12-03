@@ -35,6 +35,7 @@ from scripts.a_stock_screen.constants import (
     ASTOCK_TRADE_RULES,
 )
 from trade_krono_cli.kline_quality import repair_kline_df
+from trade_krono_cli.trading_constraints.limits import compute_limit_prices
 
 CACHE_DB = get_cache_db_path()
 
@@ -61,6 +62,7 @@ class AStockScreenResult:
     is_st: bool = False
     is_etf: bool = False
     is_bse: bool = False
+    is_limit_up: bool = False
     suspension_days_30d: int = 0
 
     # 财务指标（软过滤/加分参考）
@@ -88,6 +90,7 @@ class AStockScreenResult:
             "is_st": self.is_st,
             "is_etf": self.is_etf,
             "is_bse": self.is_bse,
+            "is_limit_up": self.is_limit_up,
             "suspension_days_30d": self.suspension_days_30d,
             "debt_to_asset": self.debt_to_asset,
             "gross_margin": self.gross_margin,
@@ -237,6 +240,12 @@ def count_passed_rules(
         ">=",
         f"上市时长不足{ASTOCK_TRADE_RULES['min_listing_days']}天",
     )
+    _check_value(
+        result.listing_days,
+        ASTOCK_TRADE_RULES["min_listing_trading_days"],
+        ">=",
+        f"上市不足{ASTOCK_TRADE_RULES['min_listing_trading_days']}个交易日（新股前5日无涨跌幅限制）",
+    )
     _check(
         result.suspension_days_30d <= ASTOCK_TRADE_RULES["max_suspension_days_30d"],
         f"近30日停牌天数超{ASTOCK_TRADE_RULES['max_suspension_days_30d']}天",
@@ -246,6 +255,10 @@ def count_passed_rules(
         ASTOCK_TRADE_RULES["min_price"],
         ">=",
         f"最新股价低于{ASTOCK_TRADE_RULES['min_price']}元",
+    )
+    _check(
+        not result.is_limit_up,
+        "涨停股（无法买入）",
     )
 
     # 流动性与市值
@@ -354,6 +367,16 @@ def screen_a_stock_candidates(
             kline = _window_kline(df_full, date_str, days=30)
             tech = _compute_technical_from_kline(kline)
 
+            # 涨停检测：当日收盘价 >= 涨停价（涨停无法买入）
+            is_limit_up = False
+            if kline is not None and len(kline) >= 2:
+                latest_close = float(kline["close"].iloc[-1])
+                prev_close = float(kline["close"].iloc[-2])
+                if prev_close > 0:
+                    limit_up_price, _ = compute_limit_prices(prev_close, ticker, is_st=is_st)
+                    if limit_up_price is not None and latest_close >= limit_up_price * 0.999:
+                        is_limit_up = True
+
             result = AStockScreenResult(
                 code=code,
                 name=name,
@@ -368,6 +391,7 @@ def screen_a_stock_candidates(
                 is_st=is_st,
                 is_etf=is_etf,
                 is_bse=is_bse,
+                is_limit_up=is_limit_up,
                 listing_days=listing_days,
                 suspension_days_30d=tech.get("suspension_days_30d", 0),
             )

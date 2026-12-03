@@ -29,6 +29,7 @@ def compute_limit_prices(
     prev_close: float,
     ticker: str | None = None,
     config: ConstraintConfig | None = None,
+    is_st: bool = False,
 ) -> tuple[float | None, float | None]:
     """根据前一日收盘价计算今日涨跌停价。
 
@@ -37,6 +38,7 @@ def compute_limit_prices(
     prev_close : 前一日收盘价
     ticker : 股票代码（用于判断涨跌停幅度）
     config : 约束配置
+    is_st : 是否为 ST 股（ST 股涨跌幅 5%）
 
     Returns
     -------
@@ -52,13 +54,17 @@ def compute_limit_prices(
     if prev_close <= 0:
         return None, None
 
-    limit_pct = config.sse_limit_pct  # 默认主板
-    if ticker:
-        _ = detect_exchange(ticker)
-        code = ticker.split(".")[-1]
-        # 科创板(688)在上证，创业板(300/301)在深证，均用20%
-        if code.startswith(("688", "300", "301")):
-            limit_pct = config.szse_limit_pct
+    # ST 股涨跌幅 5%
+    if is_st:
+        limit_pct = config.st_limit_pct
+    else:
+        limit_pct = config.sse_limit_pct  # 默认主板
+        if ticker:
+            _ = detect_exchange(ticker)
+            code = ticker.split(".")[-1]
+            # 科创板(688)在上证，创业板(300/301)在深证，均用20%
+            if code.startswith(("688", "300", "301")):
+                limit_pct = config.szse_limit_pct
 
     limit_up = round(prev_close * (1 + limit_pct / 100.0), 2)
     limit_down = round(prev_close * (1 - limit_pct / 100.0), 2)
@@ -71,6 +77,7 @@ def check_limit_status(
     prev_close: float,
     kline_df=None,
     config: ConstraintConfig | None = None,
+    is_st: bool = False,
 ) -> TradingConstraintResult:
     """检查当前价格是否触及涨跌停。
 
@@ -81,6 +88,7 @@ def check_limit_status(
     prev_close : 前一日收盘价
     kline_df : K 线 DataFrame（可选，用于历史涨停检测）
     config : 约束配置
+    is_st : 是否为 ST 股（ST 股涨跌幅 5%）
 
     Returns
     -------
@@ -92,7 +100,7 @@ def check_limit_status(
     if config is None:
         config = ConstraintConfig()
 
-    limit_up, limit_down = compute_limit_prices(prev_close, ticker, config)
+    limit_up, limit_down = compute_limit_prices(prev_close, ticker, config, is_st=is_st)
 
     if limit_up is None:
         return TradingConstraintResult(symbol=ticker, allowed=True)
