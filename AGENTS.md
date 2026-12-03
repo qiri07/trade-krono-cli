@@ -85,6 +85,9 @@ outputs/            # 运行结果：缓存、报告、日志（部分已 gitign
 - **飞书推送**（`scripts/feishu_cli.py`）：统一通知入口，支持多种消息模板与多频道
 - **回顾分析**（`scripts/review_monthly_screen.py`）：近1月上榜次数 Top 10 回顾，加 Top 10 每只股票近1月涨幅统计及新上榜 Top 5，结果推送飞书；依赖 `combined` 产出的 `combined_intersection_YYYYMMDD.json`
 - **共享数据导出**（`scripts/export_shared_data.py`）：将缓存数据导出为 CSV / Parquet / HDF5 / qlib / vnpy 等多种格式
+- **共享工具层**（`scripts/_utils/`）：`kline_share` 进程内日线复用缓存（`get_kline_cached`/`preload_klines`，模块级 RLock 缓存，避免同一只股票日线在一轮流程中重复从 SQLite 读取）；`valuation_snapshot` 公共 PE/估值快照缓存（`fetch_pe_snapshot`，持久化 TTL 1 日，同花顺 Fuyao 回退），避免各选股脚本重复 curl 同花顺；`universe` 统一股票池过滤引擎，并新增 `consume_universe` 入口与 `TRADING_KRONO_UNIVERSE_FILE` 环境变量（P2-1，下游步骤消费 `universe` step 产出的股票池快照，不再各自重复调用 `apply_universe_filter`）。
+- **财务缓存**（`trade_krono_cli/cache/financial.py`）：`FinancialCache` 提供 `get_financial`/`set_financial`，TTL 缺省 90 天，`universe_filter` 先查持久化财务缓存，仅对缓存缺失的股票现场调 akshare 并写回缓存（P1-1）。
+- **差异备份**（`scripts/backup_cache.py`）：P2-2，基于 `<backup_dir>/.backup_state.json` 的指纹跳过（源文件自上次备份后未变化则跳过拷贝）；SQLite 走官方在线备份 API + 原子 `os.replace`；支持以上一次备份为基数的页级差异备份（页不一致时退化为全量），每个文件族（pipeline_cache / metadata）独立保留 `keep` 份（默认 10），仅清理本脚本生成的 `<stem>_YYYYMMDD_HHMMSS[_ffffff].<ext>` 命名格式，人工命名的历史快照永不被自动删除。
 
 ## 提交要求
 - 提交前必须运行：代码检查 + 类型检查 + 测试，全部通过
