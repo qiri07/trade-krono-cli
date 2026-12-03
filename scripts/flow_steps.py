@@ -330,6 +330,23 @@ STEPS: list[Step] = [
         depends_on=["combined"],
         timeout=600,
     ),
+    Step(
+        name="review_monthly",
+        description="近1月上榜次数 Top 10 回顾分析 + 飞书推送（review_monthly_screen.py）",
+        command=[
+            "uv",
+            "run",
+            "python",
+            "scripts/review_monthly_screen.py",
+            "--date",
+            expected_trading_day(),
+            "--push",
+            str(PUSH_FLAG),
+        ],
+        enabled_by_default=True,
+        depends_on=["combined"],
+        timeout=600,
+    ),
 ]
 
 

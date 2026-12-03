@@ -180,8 +180,6 @@ class TestSyncCheckpoint:
         """checkpoint 写入后可完整读回。"""
         import json
 
-        from pathlib import Path
-
         checkpoint = tmp_path / "hk_sync_checkpoint.json"
         monkeypatch_target = sync.CHECKPOINT_FILE
         sync.CHECKPOINT_FILE = checkpoint
@@ -199,7 +197,6 @@ class TestSyncCheckpoint:
         assert sync._load_sync_checkpoint() == set()
 
     def test_load_corrupt_file_returns_empty_set(self, tmp_path: Any) -> None:
-        from pathlib import Path
 
         checkpoint = tmp_path / "hk_sync_checkpoint.json"
         checkpoint.write_text("{not valid json", encoding="utf-8")
