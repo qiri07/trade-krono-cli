@@ -16,8 +16,9 @@
   - 小市值：总市值 < 20 亿元（腾讯实时行情，缺失时不剔除，仅计数）
   - 低流动性：近 20 日日均成交额 < 5000 万元（缺失时不剔除，仅计数）
 
-产出 ``outputs/results/universe_YYYYMMDD.json``，各选股脚本通过
-:func:`apply_universe_filter` 取交集；文件缺失时回退到脚本原有逻辑（可灰度）。
+产出 ``outputs/results/universe_YYYYMMDD.json``；流程内各选股脚本通过
+:func:`consume_universe` 直接消费该快照，:func:`apply_universe_filter` 保留
+为单步/离线回退入口；快照缺失时回退到脚本原有逻辑（可灰度）。
 
 用法::
 
@@ -31,13 +32,11 @@ from __future__ import annotations
 
 import argparse
 import json
-import pickle
-import sqlite3
+import os
 import sys
 import time
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime
-from io import BytesIO
 from pathlib import Path
 from typing import Any  # 行情/K 线字段值类型混杂（float/int/str/None），Any 为合理
 
@@ -55,10 +54,16 @@ from scripts._utils import (
     load_metadata_index,
     market_key,
 )
+from scripts._utils.kline_share import get_kline_cached
+from trade_krono_cli.cache import get_cache
 from trade_krono_cli.kline_quality import repair_kline_df
 
 # ── 文件命名 ────────────────────────────────────────────────────────────────
 UNIVERSE_FILE_PREFIX = "universe_"
+
+# L3 一次产出、下游直接消费的股票池快照路径可通过环境变量覆盖；
+# 未设置时退化为结果目录约定 outputs/results/universe_YYYYMMDD.json。
+UNIVERSE_FILE_ENV = "TRADING_KRONO_UNIVERSE_FILE"
 
 # ── 硬门槛默认值 ────────────────────────────────────────────────────────────
 # 市值下限按用户要求统一为 20 亿元（原 _utils.MIN_MARKET_CAP_YI=50 仅供
@@ -305,22 +310,16 @@ def compute_kline_metrics(
 
 
 def _read_kline_metrics(
-    conn: sqlite3.Connection,
     ticker: str,
+    db_path: str | Path,
     date_str: str,
 ) -> dict[str, Any]:
-    """从 kline_cache 读取单只股票日线并计算指标（读取失败返回空指标）。"""
-    row = conn.execute(
-        "SELECT data FROM kline_cache WHERE ticker = ? ORDER BY end DESC LIMIT 1",
-        (ticker,),
-    ).fetchone()
-    if not row or row[0] is None:
-        return compute_kline_metrics(None, date_str)
-    try:
-        df = pd.read_pickle(BytesIO(row[0]))
-    except (OSError, ValueError, EOFError, pickle.UnpicklingError) as exc:
-        logger.debug(f"{ticker} K 线反序列化失败: {exc}")
-        return compute_kline_metrics(None, date_str)
+    """从 kline_cache 读取单只股票日线并计算指标（读取失败返回空指标）。
+
+    复用 scripts._utils.kline_share.get_kline_cached 的进程内缓存，
+    避免逐只重复的 SQLite 查询与 pickle 反序列化。
+    """
+    df = get_kline_cached(ticker, str(db_path), date_str)
     return compute_kline_metrics(df, date_str)
 
 
@@ -538,6 +537,7 @@ def _fetch_quotes(tickers: list[str]) -> dict[str, Any]:
 
 def _fetch_financial_metrics(
     tickers: list[str],
+    date_str: str,
 ) -> dict[str, dict[str, Any]]:
     """从 akshare 批量获取分行业筛选所需的估值与财务指标。
 
@@ -545,6 +545,9 @@ def _fetch_financial_metrics(
       - 估值历史（stock_value_em）：PE(TTM)/PB/PCF/PS 及其近5年历史分位
       - 财务分析（stock_financial_analysis_indicator）：ROE/资产负债率/扣非净利/经营现金流
       - 分红历史（stock_history_dividend_detail）：连续分红判断
+
+    先查持久化财务缓存（TTL 90 天），仅对缓存缺失的股票再现场调用 akshare，
+    获取结果写回缓存，避免一轮流程内对同一只股票重复抓取。
 
     全部失败时返回空字典，不阻断主流程。缺失字段在筛选时视为不通过。
 
@@ -559,8 +562,15 @@ def _fetch_financial_metrics(
         logger.debug("akshare 未安装，跳过财务指标获取")
         return {}
 
+    cache = get_cache()
     result: dict[str, dict[str, Any]] = {}
     for ticker in tickers:
+        # 先查持久化缓存，命中则跳过 akshare 现场调用
+        cached = cache.get_financial(ticker, date_str)
+        if cached:
+            result[ticker] = cached
+            continue
+
         bare = ticker.rsplit(".", maxsplit=1)[-1]
         data: dict[str, Any] = {}
         try:
@@ -619,6 +629,11 @@ def _fetch_financial_metrics(
 
         if data:
             result[ticker] = data
+            # 写回持久化缓存，下轮流程直接命中，避免重复调 akshare
+            try:
+                cache.set_financial(ticker, date_str, data)
+            except Exception as exc:  # noqa: BLE001
+                logger.debug(f"{ticker} 财务缓存写入失败: {exc}")
 
         # 轻量限流，避免对单只股票连续多接口调用触发限流
         time.sleep(0.2)
@@ -765,7 +780,7 @@ def build_universe(
         metrics_map: dict[str, TickerMetrics] = {}
         st_flags: dict[str, bool] = {}
         for ticker in a_tickers:
-            km = _read_kline_metrics(conn, ticker, date_str)
+            km = _read_kline_metrics(ticker, db_path, date_str)
             meta = metadata.get(ticker) or metadata.get(ticker.split(".")[-1]) or {}
             if not isinstance(meta, dict):
                 meta = {}
@@ -817,7 +832,7 @@ def build_universe(
         if rules.enable_industry_screen:
             candidates = [t for t, m in metrics_map.items() if not m.reasons]
             if candidates:
-                financial_data = _fetch_financial_metrics(candidates)
+                financial_data = _fetch_financial_metrics(candidates, date_str)
                 for ticker, data in financial_data.items():
                     m = metrics_map[ticker]
                     m.pe_ttm = data.get("pe_ttm", m.pe_ttm)
@@ -971,40 +986,15 @@ def _read_snapshot(path: Path) -> dict[str, Any] | None:
     return data
 
 
-def apply_universe_filter(
+def _universe_from_snapshot(
     tickers: list[str],
-    date_str: str | None = None,
+    snapshot: dict[str, Any],
     *,
     label: str = "",
     keep_hk: bool = True,
-    strict: bool = False,
 ) -> list[str]:
-    """把股票列表与当日前置股票池求交集（供各选股脚本统一调用）。
-
-    快照缺失时默认原样返回（灰度回退），``strict=True`` 时抛 ``FileNotFoundError``。
-
-    Args:
-        tickers: 待过滤的 ticker 列表（带前缀或 6 位裸代码均可）。
-        date_str: 分析日期，缺省为最近交易日。
-        label: 日志标签（脚本名）。
-        keep_hk: 是否保留港股（港股无 A 股 ST/停牌口径，白名单分析仍需）。
-        strict: 快照缺失时是否报错。
-
-    Returns:
-        过滤后的 ticker 列表（保持原顺序）。
-    """
-    snapshot = load_universe(date_str)
-    if snapshot is None:
-        message = (
-            f"未找到前置股票池快照（{date_str or expected_trading_day()}），"
-            f"跳过统一过滤，沿用脚本原有股票池"
-        )
-        if strict:
-            raise FileNotFoundError(message)
-        logger.warning(f"⚠️  [{label}] {message}")
-        return list(tickers)
-
-    allowed = {t.split(".")[-1] for t in snapshot["universe"]}
+    """基于已加载的快照对 tickers 做 6 位裸代码交集过滤（不再二次读盘）。"""
+    allowed = {t.split(".")[-1] for t in snapshot.get("universe", [])}
     reasons_by_ticker: dict[str, str] = {}
     for reason, codes in (snapshot.get("rejected") or {}).items():
         for code in codes:
@@ -1026,12 +1016,101 @@ def apply_universe_filter(
 
     if dropped:
         detail = "、".join(
-            f"{REASON_LABELS.get(r, r)} {n} 只" for r, n in sorted(dropped.items(), key=lambda x: -x[1])
+            f"{REASON_LABELS.get(r, r)} {n} 只"
+            for r, n in sorted(dropped.items(), key=lambda x: -x[1])
         )
-        logger.info(f"🧹 [{label}] 前置股票池过滤：{len(tickers)} → {len(kept)} 只（剔除 {detail}）")
+        logger.info(
+            f"🧹 [{label}] 股票池快照过滤：{len(tickers)} → {len(kept)} 只（剔除 {detail}）"
+        )
     else:
-        logger.info(f"🧹 [{label}] 前置股票池过滤：{len(tickers)} 只全部通过")
+        logger.info(f"🧹 [{label}] 股票池快照过滤：{len(tickers)} 只全部通过")
     return kept
+
+
+def apply_universe_filter(
+    tickers: list[str],
+    date_str: str | None = None,
+    *,
+    label: str = "",
+    keep_hk: bool = True,
+    strict: bool = False,
+) -> list[str]:
+    """把股票列表与当日前置股票池求交集（单步/离线回退入口）。
+
+    快照缺失时默认原样返回（灰度回退），``strict=True`` 时抛 ``FileNotFoundError``。
+    流程内默认走 :func:`consume_universe`（L3 一次产出，下游直接消费快照）。
+
+    Args:
+        tickers: 待过滤的 ticker 列表（带前缀或 6 位裸代码均可）。
+        date_str: 分析日期，缺省为最近交易日。
+        label: 日志标签（脚本名）。
+        keep_hk: 是否保留港股（港股无 A 股 ST/停牌口径，白名单分析仍需）。
+        strict: 快照缺失时是否报错。
+
+    Returns:
+        过滤后的 ticker 列表（保持原顺序）。
+    """
+    snapshot = load_universe(date_str)
+    if snapshot is None:
+        message = (
+            f"未找到前置股票池快照（{date_str or expected_trading_day()}），"
+            f"跳过统一过滤，沿用脚本原有股票池"
+        )
+        if strict:
+            raise FileNotFoundError(message)
+        logger.warning(f"⚠️  [{label}] {message}")
+        return list(tickers)
+    return _universe_from_snapshot(tickers, snapshot, label=label, keep_hk=keep_hk)
+
+
+def resolve_universe_file(date_str: str | None = None) -> Path:
+    """返回本轮应消费的股票池快照路径。
+
+    优先级：环境变量 ``TRADING_KRONO_UNIVERSE_FILE`` > 结果目录约定
+    ``outputs/results/universe_YYYYMMDD.json``。
+    """
+    env_file = os.getenv(UNIVERSE_FILE_ENV)
+    if env_file:
+        return Path(env_file)
+    return universe_path(date_str or expected_trading_day())
+
+
+def load_universe_tickers(date_str: str | None = None) -> list[str] | None:
+    """从快照文件读取当日股票池（带前缀 ticker 列表）；缺失或损坏返回 None。"""
+    snapshot = _read_snapshot(resolve_universe_file(date_str))
+    if snapshot is None:
+        return None
+    return [str(t) for t in snapshot.get("universe", [])]
+
+
+def consume_universe(
+    tickers: list[str],
+    date_str: str | None = None,
+    *,
+    label: str = "",
+    keep_hk: bool = True,
+) -> list[str]:
+    """以 L3 已产出的股票池快照为单一真源对 tickers 做交集过滤。
+
+    ``universe`` step 在 L3 完成一次快照产出，下游选股脚本直接读取该快照，
+    不再各自调用 :func:`apply_universe_filter`。快照缺失（单步/离线运行）
+    时回退到 :func:`apply_universe_filter`，其内部再缺失时原样返回并发出
+    警告，保持灰度兼容。
+
+    Args:
+        tickers: 待过滤的 ticker 列表（带前缀或 6 位裸代码均可）。
+        date_str: 分析日期，缺省为最近交易日。
+        label: 日志标签（脚本名）。
+        keep_hk: 是否保留港股（港股无 A 股 ST/停牌口径，白名单分析仍需）。
+
+    Returns:
+        过滤后的 ticker 列表（保持原顺序）。
+    """
+    date_str = date_str or expected_trading_day()
+    snapshot = _read_snapshot(resolve_universe_file(date_str))
+    if snapshot is None:
+        return apply_universe_filter(tickers, date_str, label=label, keep_hk=keep_hk)
+    return _universe_from_snapshot(tickers, snapshot, label=label, keep_hk=keep_hk)
 
 
 # ─────────────────────────────────────────────────────────────────────────────

@@ -19,7 +19,10 @@ from scripts.universe_filter import (
     UniverseRules,
     apply_universe_filter,
     compute_kline_metrics,
+    consume_universe,
     evaluate_ticker,
+    load_universe_tickers,
+    resolve_universe_file,
 )
 
 # ── TickerMetrics / UniverseRules ───────────────────────────────────────
@@ -197,3 +200,74 @@ def test_apply_universe_filter_matches_bare_code(monkeypatch) -> None:
     monkeypatch.setattr(uf, "load_universe", lambda *a, **k: fake_snapshot)
     out = apply_universe_filter(["600519"], "2026-11-20", label="t")
     assert out == ["600519"]
+
+
+# ── consume_universe（L3 快照单一真源）──────────────────────────────────
+
+
+def test_consume_universe_missing_snapshot_returns_original(monkeypatch) -> None:
+    """快照缺失时回退 apply_universe_filter，原样返回。"""
+    monkeypatch.setattr(uf, "_read_snapshot", lambda *a, **k: None)
+    out = consume_universe(["sh.600519", "sz.000858"], "2026-11-20", label="t")
+    assert out == ["sh.600519", "sz.000858"]
+
+
+def test_consume_universe_keeps_universe(monkeypatch) -> None:
+    fake_snapshot = {
+        "date": "2026-11-20",
+        "universe": ["sh.600519", "sz.000858", "sh.600036"],
+        "rejected": {"st": ["sh.600001"], "low_liquidity": ["sz.000002"]},
+    }
+    monkeypatch.setattr(uf, "_read_snapshot", lambda *a, **k: fake_snapshot)
+    out = consume_universe(
+        ["sh.600519", "sz.000002", "sh.600001", "sh.600036", "hk.00700"],
+        "2026-11-20",
+        label="t",
+        keep_hk=True,
+    )
+    assert out == ["sh.600519", "sh.600036", "hk.00700"]
+
+
+def test_consume_universe_drops_hk_when_keep_hk_false(monkeypatch) -> None:
+    fake_snapshot = {"date": "2026-11-20", "universe": ["sh.600519"], "rejected": {}}
+    monkeypatch.setattr(uf, "_read_snapshot", lambda *a, **k: fake_snapshot)
+    out = consume_universe(
+        ["sh.600519", "hk.00700"], "2026-11-20", label="t", keep_hk=False
+    )
+    assert out == ["sh.600519"]
+
+
+def test_consume_universe_matches_bare_code(monkeypatch) -> None:
+    """快照里带前缀 sh.600519，传入裸码 600519 也能命中。"""
+    fake_snapshot = {"date": "2026-11-20", "universe": ["sh.600519"], "rejected": {}}
+    monkeypatch.setattr(uf, "_read_snapshot", lambda *a, **k: fake_snapshot)
+    out = consume_universe(["600519"], "2026-11-20", label="t")
+    assert out == ["600519"]
+
+
+# ── resolve_universe_file / load_universe_tickers ───────────────────────
+
+
+def test_resolve_universe_file_env_override(monkeypatch, tmp_path) -> None:
+    custom = tmp_path / "universe_20261120.json"
+    monkeypatch.setenv("TRADING_KRONO_UNIVERSE_FILE", str(custom))
+    assert resolve_universe_file("2026-11-20") == custom
+
+
+def test_resolve_universe_file_default_convention(monkeypatch) -> None:
+    monkeypatch.delenv("TRADING_KRONO_UNIVERSE_FILE", raising=False)
+    assert resolve_universe_file("2026-11-20") == uf.universe_path("2026-11-20")
+
+
+def test_load_universe_tickers_missing_returns_none(monkeypatch) -> None:
+    monkeypatch.setattr(uf, "_read_snapshot", lambda *a, **k: None)
+    assert load_universe_tickers("2026-11-20") is None
+
+
+def test_load_universe_tickers_returns_universe(monkeypatch) -> None:
+    monkeypatch.setattr(
+        uf,
+        "_read_snapshot",
+        lambda *a, **k: {"date": "2026-11-20", "universe": ["sh.600519", "sz.000858"]},
+    )
+    assert load_universe_tickers("2026-11-20") == ["sh.600519", "sz.000858"]

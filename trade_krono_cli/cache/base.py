@@ -146,6 +146,15 @@ class Cache:
                     PRIMARY KEY (ticker, date, pred_len, sample_cnt, config_hash, model_ver)
                 );
 
+                CREATE TABLE IF NOT EXISTS financial_cache (
+                    ticker   TEXT NOT NULL,
+                    date     TEXT NOT NULL,
+                    ttl      REAL NOT NULL,
+                    data     BLOB NOT NULL,
+                    created  REAL NOT NULL,
+                    PRIMARY KEY (ticker, date)
+                );
+
                 -- 性能索引：加速按 ticker 的查询
                 CREATE INDEX IF NOT EXISTS idx_kline_cache_ticker ON kline_cache(ticker);
                 CREATE INDEX IF NOT EXISTS idx_ta_cache_ticker ON ta_cache(ticker);
@@ -342,6 +351,24 @@ class Cache:
         KronosCache(self).set_kronos(
             ticker, date, pred_len, result, ttl, sample_count, config_hash, model_ver
         )
+
+    def get_financial(self, ticker: str, date_str: str) -> dict | None:
+        """从缓存中获取指定股票在给定日期的财务指标。"""
+        from trade_krono_cli.cache.financial import FinancialCache
+
+        return FinancialCache(self).get_financial(ticker, date_str)
+
+    def set_financial(
+        self,
+        ticker: str,
+        date_str: str,
+        data: dict,
+        ttl: float = 90 * 86400,
+    ) -> None:
+        """将财务指标写入缓存，TTL 缺省 90 天（季度）。"""
+        from trade_krono_cli.cache.financial import FinancialCache
+
+        FinancialCache(self).set_financial(ticker, date_str, data, ttl)
 
     def clear_all(self) -> int:
         """清除所有缓存数据，返回清除的记录总数。"""
