@@ -58,6 +58,7 @@ from scripts.flow_steps import (  # noqa: E402
     Step,
     get_step,
 )
+from scripts.universe_filter import universe_path  # noqa: E402
 from trade_krono_cli.config import get_settings  # noqa: E402
 
 # 由 backup step 统一备份后，这些自带备份的 step 追加 --no-backup，保证一轮流程只备一次
@@ -424,6 +425,13 @@ def cmd_run(
             for s in runnable:
                 rc = layer_results[s.name]
                 print(f"  {'✅' if rc == 0 else '❌'} [{s.name}] exit {rc}")
+
+            # L3 `universe` 产出当日股票池快照后，将快照路径写入环境变量，
+            # 供本轮后续选股 step 直接消费（不再各自调用 apply_universe_filter）。
+            if "universe" in layer_results and layer_results["universe"] == 0:
+                os.environ["TRADING_KRONO_UNIVERSE_FILE"] = str(
+                    universe_path(expected_trading_day())
+                )
 
             # strict 模式：首错即停，不执行后续层
             if strict and failed_set:

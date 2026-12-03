@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
 from typing import TYPE_CHECKING
 
@@ -223,6 +224,18 @@ class TestCmdRun:
         rc = fr.cmd_run(step="sync")
         assert rc == 0
         assert saved.get("sync") == "success"
+
+    def test_all_exports_universe_file_env_after_universe_success(
+        self, monkeypatch
+    ) -> None:
+        """universe step 成功后，TRADING_KRONO_UNIVERSE_FILE 应写入环境变量，供下游 step 消费。"""
+        monkeypatch.setattr(fr, "run_step", lambda step, dry_run=False: 0)
+        monkeypatch.setattr(fr, "save_checkpoint", lambda s: None)
+        monkeypatch.delenv("TRADING_KRONO_UNIVERSE_FILE", raising=False)
+        fr.cmd_run(step=None, all_steps=True, force=True)
+        assert os.environ["TRADING_KRONO_UNIVERSE_FILE"] == str(
+            fr.universe_path(fr.expected_trading_day())
+        )
 
     def test_all_with_strict_stops_on_first_error(self, monkeypatch) -> None:
         seq = iter([0, 5, 0])

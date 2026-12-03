@@ -39,7 +39,7 @@ from loguru import logger
 
 from scripts.daily_analysis import analyze_stock
 from scripts.feishu_utils import push_feishu as _push_via_feishu_cli
-from scripts.universe_filter import apply_universe_filter
+from scripts.universe_filter import consume_universe
 from tests.buffett_cache import cache_clean, init_cache, load_all_cache, save_cache_to_db
 from tests.buffett_screening import (
     _CONCURRENCY,
@@ -336,7 +336,7 @@ def _run_full_screen(
 
         # 统一使用前置股票池过滤（剔除 ST/北交所/ETF/次新/停牌/低价/低流动性/小市值）
         ticker_list = [s.get("ticker", "") for s in stocks if s.get("ticker")]
-        filtered_tickers = apply_universe_filter(ticker_list, date_str, label="巴菲特筛选")
+        filtered_tickers = consume_universe(ticker_list, date_str, label="巴菲特筛选")
         filtered_set = set(filtered_tickers)
         filtered = [s for s in stocks if s.get("ticker", "") in filtered_set]
         logger.info(f"  过滤后 {len(filtered)} 只（统一前置股票池）")

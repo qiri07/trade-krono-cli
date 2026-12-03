@@ -40,7 +40,7 @@ from scripts.a_stock_screen import (
     screen_five_must,
 )
 from scripts.feishu_utils import push_feishu
-from scripts.universe_filter import apply_universe_filter
+from scripts.universe_filter import consume_universe
 
 # ── 共享输出逻辑（原 scripts/a_stock_screen/_shared.py，已内联）──
 OUTPUT_FIELDS: list[str] = [
@@ -347,7 +347,7 @@ def main() -> None:
 
     if args.fivemust:
         # 五必筛选仅作用于 A 股（排除港股/北交所/ETF/次新/停牌/低价/低流动性/小市值）
-        a_codes = apply_universe_filter(codes, date_str, label="五必筛选")
+        a_codes = consume_universe(codes, date_str, label="五必筛选")
         _run_fivemust(a_codes, date_str, args)
         return
 
@@ -355,7 +355,7 @@ def main() -> None:
     # 常规硬过滤分支
     # ──────────────────────────────────────────────────────────
     # 统一使用前置股票池过滤（剔除 ST/北交所/ETF/次新/停牌/低价/低流动性/小市值）
-    filtered_codes = apply_universe_filter(codes, date_str, label="A股筛选")
+    filtered_codes = consume_universe(codes, date_str, label="A股筛选")
 
     # 加载元数据
     meta = load_metadata_index()

@@ -37,7 +37,7 @@ from scripts.six_dim.technical import (
     trend_gate_and_score,
 )
 from scripts.six_dim.valuation import fetch_valuation_history, score_valuation
-from scripts.universe_filter import apply_universe_filter
+from scripts.universe_filter import consume_universe
 
 
 def _load_universe(date_str: str | None = None) -> dict[str, str]:
@@ -59,7 +59,7 @@ def _load_universe(date_str: str | None = None) -> dict[str, str]:
     date_str = date_str or expected_trading_day()
     all_tickers = get_all_tickers()
     # 统一使用前置股票池过滤（剔除 ST/北交所/港股/ETF/次新/停牌/低价/低流动性/小市值）
-    filtered = apply_universe_filter(all_tickers, date_str, label="六维选股")
+    filtered = consume_universe(all_tickers, date_str, label="六维选股")
     universe: dict[str, str] = {}
     for ticker in filtered:
         bare = ticker.split(".")[-1] if "." in ticker else ticker
