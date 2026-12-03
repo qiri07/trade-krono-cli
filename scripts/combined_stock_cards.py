@@ -210,6 +210,7 @@ def _build_combined_card(
     total: int | None = None,
     min_sources: int = 3,
     analyzed_map: dict[str, StockCandidate] | None = None,
+    market_state_info: str | None = None,
 ) -> str:
     """构建飞书汇总卡片文本（含技术面 + 基本面 + AI 核实）。
 
@@ -224,6 +225,8 @@ def _build_combined_card(
         min_sources: 进入交集池的最少命中条数，用于标题表述。
         analyzed_map: 已做技术分析的候选映射（code -> StockCandidate），用于
             前 10 名的详细数据；未在此映射中的只显示基础信息。
+        market_state_info: 市场状态描述文本（如"📊 市场状态: BEAR (置信度: 0.74)"），
+            非空时在卡片头部展示。
 
     Returns:
         飞书卡片正文（纯文本）。
@@ -232,6 +235,9 @@ def _build_combined_card(
     lines: list[str] = []
     lines.append(f"🔗 **{date_str} 综合选股 · 多线共振汇总**")
     lines.append("")
+    if market_state_info:
+        lines.append(market_state_info)
+        lines.append("")
     lines.append("各选股线命中数量：")
     for key, label in _SOURCE_LABELS.items():
         n = len(source_sets.get(key, set()))

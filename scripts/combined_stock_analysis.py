@@ -397,6 +397,15 @@ def main() -> None:
                 filtered.append(legacy_by_code[c["code"]])
         filtered.sort(key=lambda x: -x.get("final_score", 0))
 
+    # union 模式后过滤：确保所有候选 hit_count >= min_sources
+    if filter_mode == "union" and args.min_sources and args.min_sources > 0:
+        before = len(filtered)
+        filtered = [c for c in filtered if c.get("hit_count", 0) >= args.min_sources]
+        if len(filtered) < before:
+            logger.info(
+                f"  ⏭️ union 后过滤：剔除 {before - len(filtered)} 只交集不足 {args.min_sources} 次的候选"
+            )
+
     # 为每条候选标记通过的过滤路径
     for c in filtered:
         c["filter_paths"] = []
@@ -548,6 +557,10 @@ def main() -> None:
     # ── Step 7: 飞书推送（汇总 + 逐只）───────────────────────────
     if args.push:
         # 7a. 汇总卡片推送
+        market_state_info = (
+            f"📊 **市场状态**: {market_state_result.state.value}"
+            f"（置信度: {market_state_result.confidence:.2f}，得分: {market_state_result.score:.2f}）"
+        )
         card = _build_combined_card(
             list(analyzed),  # 传入 analyzed 列表
             args.date,
@@ -555,6 +568,7 @@ def main() -> None:
             total=len(analyzed),
             min_sources=args.min_sources if hasattr(args, 'min_sources') else 4,
             analyzed_map={c.code: c for c in analyzed},
+            market_state_info=market_state_info,
         )
         if ai_summary:
             card += f"\n\n---\n🤖 **AI 核实（多因子共振视角）**\n{ai_summary}"
