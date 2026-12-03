@@ -18,7 +18,12 @@ from trade_krono_cli.data_providers import get_data_factory
 from trade_krono_cli.kline_quality import repair_kline_df
 
 
-def get_kline(ticker: str, start: str | None = None, end: str | None = None) -> pd.DataFrame | None:
+def get_kline(
+    ticker: str,
+    start: str | None = None,
+    end: str | None = None,
+    adjustflag: str = "1",
+) -> pd.DataFrame | None:
     """从缓存读取 K 线数据（支持日期范围过滤）。
 
     Parameters
@@ -29,6 +34,8 @@ def get_kline(ticker: str, start: str | None = None, end: str | None = None) -> 
         起始日期 YYYY-MM-DD，为空时不限定下限
     end : str | None
         结束日期 YYYY-MM-DD，为空时不限定上限
+    adjustflag : str
+        复权标志，"1" 为复权，"0" 为未复权，默认 "1"。
 
     Returns
     -------
@@ -37,10 +44,9 @@ def get_kline(ticker: str, start: str | None = None, end: str | None = None) -> 
     """
     cache = get_cache()
     kline_cache = cache  # Cache 实例本身有 get_kline/set_kline 方法
-    # ETF 无复权概念，缓存统一按 adjustflag='1' 存储，与普通股票一致
     if start is not None and end is not None:
-        return kline_cache.get_kline(ticker, start, end, freq="d", adjustflag="1")
-    # 无日期限制：直接读原始行
+        return kline_cache.get_kline(ticker, start, end, freq="d", adjustflag=adjustflag)
+    # 无日期限制：直接读原始行（此时缓存记录未区分 adjustflag，忽略该参数）
 
     conn = get_sqlite_conn(_get_cache_db())
     row = conn.execute("SELECT data FROM kline_cache WHERE ticker = ?", (ticker,)).fetchone()

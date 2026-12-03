@@ -22,7 +22,7 @@ import sys
 from collections import Counter
 from datetime import date, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any  # info 字典值类型混合（str/int/list/set），内部构建后统一转为 list[str]
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -68,17 +68,15 @@ def _collect_review(
         json_file = results_dir / f"combined_intersection_{dc}.json"
         if not json_file.exists():
             continue
-        trading_days_with_data += 1
         try:
             payload = json.loads(json_file.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError) as e:
             logger.warning(f"⚠️  跳过损坏的汇总文件 {json_file}: {e}")
-            trading_days_with_data -= 1
             continue
         analyzed = payload.get("analyzed")
         if not isinstance(analyzed, list):
-            trading_days_with_data -= 1
             continue
+        trading_days_with_data += 1
         for entry in analyzed:
             code = entry.get("code")
             if not code:
@@ -144,9 +142,8 @@ def _build_recent_top(
         if e["first_date"] in last_5_days
     ]
 
-    # 两轮稳定排序：先按代码升序，再按 last_date 降序（stable sort 保持同日期内代码升序）
-    ranked = sorted(eligible, key=lambda e: e["code"])
-    ranked = sorted(ranked, key=lambda e: e["last_date"], reverse=True)
+    # 单轮排序：按 last_date 降序；同 last_date 时按 code 升序（tuple key 保证稳定）
+    ranked = sorted(eligible, key=lambda e: (-int(e["last_date"].replace("-", "")), e["code"]))
     return ranked[:top_n]
 
 
@@ -154,28 +151,35 @@ def _compute_ticker_change_pct(
     ticker: str,
     end_date: str,
     days: int = 30,
-) -> float | None:
+) -> tuple[float | None, str]:
     """计算该股票近 days 个自然日的涨幅百分比。
 
-    从缓存读取 [end_date-days, end_date] 的日线 K 线，
-    以区间内第一个交易日收盘价为基准，最后一个交易日收盘价为最新价，
-    返回 (最新 - 基准) / 基准 * 100%。无数据或基准为 0 时返回 None。
+    优先使用未复权价格（adjustflag="0"），缓存无未复权数据时回退到复权价格（adjustflag="1"）。
+    返回 (涨幅百分比, 数据来源标记："未复权" | "复权" | "无数据")。
     """
+    # 回溯 days+5 天：combined_intersection 仅在交易日生成，自然日区间内包含周末/节假日，
+    # 多取几天可确保能命中足够的交易日 K 线用于涨幅计算。
     start = (date.fromisoformat(end_date) - timedelta(days=days + 5)).strftime("%Y-%m-%d")
     ticker = normalize_ticker_key(ticker)
-    df = get_kline(ticker, start=start, end=end_date)
+
+    # 优先未复权，反映真实交易涨幅；缓存无未复权数据时回退到复权
+    df = get_kline(ticker, start=start, end=end_date, adjustflag="0")
+    source = "未复权"
     if df is None or df.empty:
-        return None
+        df = get_kline(ticker, start=start, end=end_date, adjustflag="1")
+        source = "复权"
+    if df is None or df.empty:
+        return None, "无数据"
     ts_col = "timestamps" if "timestamps" in df.columns else "date"
     df = df.sort_values(ts_col).reset_index(drop=True)
     closes = df["close"].astype(float)
     if len(closes) < 2:
-        return None
+        return None, source
     base = float(closes.iloc[0])
     latest = float(closes.iloc[-1])
     if base == 0:
-        return None
-    return round((latest - base) / base * 100.0, 2)
+        return None, source
+    return round((latest - base) / base * 100.0, 2), source
 
 
 def _render_markdown(
@@ -210,7 +214,8 @@ def _render_markdown(
     for idx, e in enumerate(top10, 1):
         sources = ",".join(e["sources"]) if e["sources"] else "—"
         change = e.get("change_pct")
-        change_str = f"{change:+.2f}%" if change is not None else "—"
+        src = e.get("change_source", "无数据")
+        change_str = f"{change:+.2f}% ({src})" if change is not None else "—"
         lines.append(
             f"| {idx} | {e['code']} | {e['name'] or '—'} | {e['count']} | "
             f"{change_str} | {e['first_date']} | {e['last_date']} | {sources} |"
@@ -287,7 +292,9 @@ def main() -> None:
 
     # 为 Top 10 计算近1月涨幅（不看上榜次数，仅基于 K 线收盘价）
     for e in top10:
-        e["change_pct"] = _compute_ticker_change_pct(e["code"], args.date, days=args.days)
+        change_pct, change_source = _compute_ticker_change_pct(e["code"], args.date, days=args.days)
+        e["change_pct"] = change_pct
+        e["change_source"] = change_source
 
     # 近1月涨幅统计
     changes = [e["change_pct"] for e in top10 if e.get("change_pct") is not None]
@@ -304,14 +311,22 @@ def main() -> None:
 
     total_unique = len(review)
 
+    top10_str = ", ".join(f"{e['code']}({e['count']}次)" for e in top10) or "无"
+    recent_top_str = ", ".join(f"{e['code']}({e['last_date']})" for e in recent_top) or "无"
+    avg_str = f"{avg_change:+.2f}%" if avg_change is not None else "—"
     logger.info(
-        f"📈 近1月回顾完成：区间 {dates[-1]} ~ {dates[0]}，"
-        f"有数据交易日 {trading_days_with_data}/{args.days}，"
-        f"去重上榜 {total_unique} 只，Top {args.top_n} = "
-        + (", ".join(f"{e['code']}({e['count']}次)" for e in top10) or "无")
-        + "；新上榜 Top5 = "
-        + (", ".join(f"{e['code']}({e['last_date']})" for e in recent_top) or "无")
-        + f"；近1月平均涨幅 {avg_change}%"
+        "📈 近1月回顾完成：区间 {start} ~ {end}，有数据交易日 {days}/{total}，"
+        "去重上榜 {unique} 只，Top {top} = {top10}；新上榜 Top5 = {recent}；"
+        "近1月平均涨幅 {avg}",
+        start=dates[-1],
+        end=dates[0],
+        days=trading_days_with_data,
+        total=args.days,
+        unique=total_unique,
+        top=args.top_n,
+        top10=top10_str,
+        recent=recent_top_str,
+        avg=avg_str,
     )
 
     # 打印控制台摘要
@@ -319,17 +334,18 @@ def main() -> None:
         print("\n=== 近1月上榜次数 Top 10 ===")
         print(f"区间：{dates[-1]} ~ {dates[0]}  | 有数据交易日：{trading_days_with_data}/{args.days}")
         print(
-            f"{'排名':<4} {'代码':<10} {'名称':<12} {'次数':<4} {'近1月涨幅':<10} "
+            f"{'排名':<4} {'代码':<10} {'名称':<12} {'次数':<4} {'近1月涨幅':<14} "
             f"{'首次上榜':<12} {'最近上榜':<12} {'命中来源'}"
         )
-        print("-" * 85)
+        print("-" * 90)
         for idx, e in enumerate(top10, 1):
             sources = ",".join(e["sources"]) if e["sources"] else "—"
             change = e.get("change_pct")
-            change_str = f"{change:+.2f}%" if change is not None else "—"
+            src = e.get("change_source", "无数据")
+            change_str = f"{change:+.2f}% ({src})" if change is not None else "—"
             print(
                 f"{idx:<4} {e['code']:<10} {(e['name'] or '—')[:12]:<12} "
-                f"{e['count']:<4} {change_str:<10} {e['first_date']:<12} "
+                f"{e['count']:<4} {change_str:<14} {e['first_date']:<12} "
                 f"{e['last_date']:<12} {sources}"
             )
     else:

@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import json
 import sys
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any  # 测试辅助函数 payload 类型为动态 dict
 from unittest.mock import patch
 
 import pandas as pd
@@ -194,16 +194,22 @@ class TestComputeChangePct:
     def test_change_calculation(self) -> None:
         """(12 - 10) / 10 * 100 = 20%。"""
         with patch.object(rms, "get_kline", return_value=self._kline_df()):
-            assert rms._compute_ticker_change_pct("600519", "2026-12-09", days=30) == 20.0
+            change_pct, source = rms._compute_ticker_change_pct("600519", "2026-12-09", days=30)
+            assert change_pct == 20.0
+            assert source == "未复权"
 
     def test_no_data_returns_none(self) -> None:
         with patch.object(rms, "get_kline", return_value=None):
-            assert rms._compute_ticker_change_pct("600519", "2026-12-09") is None
+            change_pct, source = rms._compute_ticker_change_pct("600519", "2026-12-09")
+            assert change_pct is None
+            assert source == "无数据"
 
     def test_single_row_returns_none(self) -> None:
         df = pd.DataFrame({"timestamps": pd.to_datetime(["2026-12-09"]), "close": [12.0]})
         with patch.object(rms, "get_kline", return_value=df):
-            assert rms._compute_ticker_change_pct("600519", "2026-12-09") is None
+            change_pct, source = rms._compute_ticker_change_pct("600519", "2026-12-09")
+            assert change_pct is None
+            assert source == "未复权"
 
 
 # ═══════════════════════════════════════════════════════════════════════════════

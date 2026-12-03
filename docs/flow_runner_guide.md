@@ -31,7 +31,7 @@ uv run python scripts/flow_runner.py run --step check
 # 单独执行「增量补拉」（读取 check 产出的 sync_plan JSON）
 uv run python scripts/flow_runner.py run --step sync
 
-# 全量串行执行所有默认开启 step（12 个；export 默认禁用）
+# 全量串行执行所有默认开启 step（13 个；export 默认禁用）
 uv run python scripts/flow_runner.py run --all
 
 # dry-run 预览（只打印命令，不实际执行）
@@ -57,6 +57,7 @@ uv run python scripts/flow_runner.py run --all --dry-run
 | `double_ma` | 双均线金叉（完整模式） | ✅ | `scripts/double_ma_golden_cross.py` |
 | `macd_ma` | MACD+均线筛选 | ✅ | `scripts/macd_ma_screener.py --push $PUSH_FLAG` |
 | `combined` | 综合交集汇总 | ✅ | `scripts/combined_stock_analysis.py --push $PUSH_FLAG` |
+| `review_monthly` | 近1月上榜次数 Top 10 回顾 + 涨幅统计 + 飞书推送 | ✅ | `scripts/review_monthly_screen.py --date <日> --push <PUSH_FLAG>` |
 | `intraday` | 盘中技术信号扫描（不推送） | ✅ | `scripts/intraday_scan.py --push 0` |
 | `export` | 共享数据导出 | ❌ | `bash scripts/post_sync_export.sh` |
 
@@ -287,7 +288,7 @@ defaults:
 `scripts/daily_flow.sh` 已改为**薄壳**，内部调用 `flow_runner.py run --all`，env flag 自动透传：
 
 ```bash
-# 全量串行（与历史行为一致，12 个 step，export 默认禁用）
+# 全量串行（与历史行为一致，13 个 step，export 默认禁用）
 bash scripts/daily_flow.sh
 
 # 跳过数据同步
@@ -322,7 +323,7 @@ bash scripts/daily_flow.sh
 uv run python scripts/flow_runner.py run --all
 ```
 
-执行顺序：`check → sync → sync_etf → metadata → buffett → resonance → multi_head → whitelist → double_ma → macd_ma → combined → intraday`
+执行顺序：`check → sync → sync_etf → metadata → buffett → resonance → multi_head → whitelist → double_ma → macd_ma → combined → review_monthly → intraday`
 
 ### 7.2 数据已同步，只跑筛选
 

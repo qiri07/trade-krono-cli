@@ -47,7 +47,8 @@ NO_SYNC=1 SKIP_ETF=1 DRY_RUN=1 bash scripts/daily_flow.sh
 
 ```
 check → sync → sync_etf → metadata → buffett → resonance → multi_head
-→ whitelist → double_ma → macd_ma → combined → intraday  [→ export（需开启）]
+→ whitelist → double_ma → macd_ma → combined → review_monthly → intraday
+                                      [→ export（需开启）]
 ```
 
 `flow_runner.py` 按 `depends_on` 拓扑序执行，单步失败默认「记录但继续」，`--strict` 时首错即停。

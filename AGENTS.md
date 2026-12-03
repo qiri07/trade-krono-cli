@@ -33,6 +33,7 @@ uv run python scripts/check_data_integrity.py                  # 数据完整性
 uv run python scripts/repair_kline_cache.py                    # K 线复权污染体检（dry-run）
 uv run python scripts/repair_kline_cache.py --apply            # 修复并写回 K 线缓存
 uv run python scripts/backup_cache.py                          # 数据库备份
+uv run python scripts/review_monthly_screen.py                 # 近1月上榜次数 Top 10 回顾+涨幅统计+飞书推送
 uv run ruff check .                    # 代码检查
 uv run ruff check --fix .              # 代码检查 + 自动修复
 uv run mypy .                          # 类型检查
@@ -56,7 +57,8 @@ outputs/            # 运行结果：缓存、报告、日志（部分已 gitign
 3. **多维选股**：巴菲特筛选、三线共振、多头排列、双均线金叉、启动信号、MACD+均线等
 4. **交集汇总**：多选股结果取交集，输出推荐名单，支持 AI 核实与推送
 5. **盘中扫描**：盘中分钟级技术信号检测（互补日级筛选）
-6. **共享数据导出**：将缓存数据导出为多种格式，供下游项目直接使用
+6. **回顾分析**：近1月上榜次数 Top 10 回顾，加 Top 10 每只股票近1月涨幅统计及新上榜 Top 5，结果推送飞书（`review_monthly` step，依赖 `combined`）
+7. **共享数据导出**：将缓存数据导出为多种格式，供下游项目直接使用
 
 ## 关键规则
 1. 所有命令使用 `uv run` 前缀，禁止裸 `python` / `pytest`
@@ -81,6 +83,7 @@ outputs/            # 运行结果：缓存、报告、日志（部分已 gitign
 - **回测引擎**（`trade_krono_cli/backtest_engine.py`、`backtest_legacy.py`）：向量化回测 + Walk-Forward 优化；经典 EvalRecord 回测引擎（`BacktestEngine`，返回 `eval_data.BacktestResult`）保留供预测评估使用
 - **巴菲特筛选**（`tests/buffett_screen_parallel.py`）：基本面六闸门选股
 - **飞书推送**（`scripts/feishu_cli.py`）：统一通知入口，支持多种消息模板与多频道
+- **回顾分析**（`scripts/review_monthly_screen.py`）：近1月上榜次数 Top 10 回顾，加 Top 10 每只股票近1月涨幅统计及新上榜 Top 5，结果推送飞书；依赖 `combined` 产出的 `combined_intersection_YYYYMMDD.json`
 - **共享数据导出**（`scripts/export_shared_data.py`）：将缓存数据导出为 CSV / Parquet / HDF5 / qlib / vnpy 等多种格式
 
 ## 提交要求
