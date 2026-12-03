@@ -1,0 +1,157 @@
+"""scripts._utils.kline_share — 进程内日线复用缓存。
+
+在单个选股/扫描进程内，多只股票的 K 线会被反复从 SQLite 读取。
+本模块提供模块级内存缓存，按 ticker 缓存已反序列化的 K 线 DataFrame，
+避免重复的 SQLite 查询与 pickle 反序列化，适用于 universe_filter 等
+逐只读取日线的场景。
+
+缓存策略：
+  - 模块级 dict 缓存，key 为归一化后的 ticker（如 sh.600519）
+  - 首次读取时从 kline_cache 表取最新一条记录，反序列化后缓存
+  - 后续请求直接命中内存，无需再访问 SQLite
+  - 提供 clear_cache() 供测试/重置使用
+"""
+
+from __future__ import annotations
+
+import sqlite3
+from io import BytesIO
+from pathlib import Path
+from threading import RLock
+
+import pandas as pd
+
+from scripts._utils.ticker import normalize_ticker_key
+from scripts._utils.universe import get_sqlite_conn
+
+# 模块级缓存：{normalized_ticker: DataFrame}
+_cache: dict[str, pd.DataFrame] = {}
+_lock = RLock()
+
+
+def clear_cache() -> None:
+    """清空进程内 K 线缓存（测试/重置用）。"""
+    with _lock:
+        _cache.clear()
+
+
+def get_kline_cached(
+    ticker: str,
+    db_path: str | None = None,
+    date_str: str | None = None,
+) -> pd.DataFrame | None:
+    """从缓存或 SQLite 获取单只股票的日线 DataFrame。
+
+    缓存命中时直接返回内存副本（不拷贝，调用方应按需自行 .copy()）。
+    缓存未命中时从 kline_cache 读取该 ticker 最新的一条记录（按 end 降序），
+    反序列化后写入缓存。
+
+    Parameters
+    ----------
+    ticker : str
+        股票代码，支持带前缀（sh.600519）或 6 位裸代码。
+    db_path : str | None
+        缓存数据库路径；None 时使用默认 pipeline_cache.db。
+    date_str : str | None
+        分析日期（YYYY-MM-DD）。提供时仅保留 <= 该日期的行，并按时间升序返回。
+
+    Returns
+    -------
+    pd.DataFrame | None
+        清洗后的日线 DataFrame（含 timestamps/open/high/low/close/volume/amount），
+        无数据时返回 None。
+    """
+    norm = normalize_ticker_key(ticker)
+    with _lock:
+        if norm in _cache:
+            df = _cache[norm]
+        else:
+            df = _load_from_sqlite(norm, db_path)
+            if df is not None:
+                _cache[norm] = df
+
+    if df is None or df.empty:
+        return None
+
+    # 按日期截断（不修改缓存副本）
+    if date_str is not None:
+        df = df.copy()
+        ts_col = "timestamps" if "timestamps" in df.columns else "date"
+        df[ts_col] = pd.to_datetime(df[ts_col])
+        df = df[df[ts_col] <= pd.Timestamp(date_str)].sort_values(ts_col).reset_index(drop=True)
+        if df.empty:
+            return None
+
+    return df.copy()
+
+
+def _load_from_sqlite(norm_ticker: str, db_path: str | None) -> pd.DataFrame | None:
+    """从 kline_cache 读取单只股票最新一条 K 线记录。"""
+    from scripts._utils.metadata import get_cache_db_path
+
+    if db_path is None:
+        db_path = str(get_cache_db_path())
+
+    conn: sqlite3.Connection | None = None
+    try:
+        conn = get_sqlite_conn(Path(db_path))
+        row = conn.execute(
+            "SELECT data FROM kline_cache WHERE ticker = ? ORDER BY end DESC LIMIT 1",
+            (norm_ticker,),
+        ).fetchone()
+        if not row or row[0] is None:
+            return None
+        df = pd.read_pickle(BytesIO(row[0]))
+        if not isinstance(df, pd.DataFrame) or df.empty:
+            return None
+        # 统一时间列名与排序
+        ts_col = "timestamps" if "timestamps" in df.columns else ("date" if "date" in df.columns else None)
+        if ts_col is not None:
+            df[ts_col] = pd.to_datetime(df[ts_col], errors="coerce")
+            df = df.sort_values(ts_col).reset_index(drop=True)
+        return df
+    except (OSError, ValueError, EOFError, sqlite3.Error) as exc:
+        # 读取失败不阻断主流程，返回 None 由调用方处理
+        from loguru import logger
+
+        logger.debug(f"{norm_ticker} K 线缓存读取失败: {exc}")
+        return None
+    finally:
+        if conn is not None:
+            conn.close()
+
+
+def preload_klines(
+    tickers: list[str],
+    db_path: str | None = None,
+    date_str: str | None = None,
+) -> dict[str, pd.DataFrame]:
+    """批量预加载多只股票的日线到内存缓存。
+
+    Parameters
+    ----------
+    tickers : list[str]
+        股票代码列表。
+    db_path : str | None
+        缓存数据库路径。
+    date_str : str | None
+        分析日期，用于截断每只股票的 K 线。
+
+    Returns
+    -------
+    dict[str, pd.DataFrame]
+        成功加载的 ticker -> DataFrame 映射（key 为归一化后的 ticker）。
+    """
+    loaded: dict[str, pd.DataFrame] = {}
+    for ticker in tickers:
+        df = get_kline_cached(ticker, db_path=db_path, date_str=date_str)
+        if df is not None:
+            loaded[normalize_ticker_key(ticker)] = df
+    return loaded
+
+
+__all__ = [
+    "clear_cache",
+    "get_kline_cached",
+    "preload_klines",
+]

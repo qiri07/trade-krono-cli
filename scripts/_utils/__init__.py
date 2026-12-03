@@ -58,6 +58,11 @@ from scripts._utils.constants import (  # noqa: E402, F401
     STOCK_NAMES,
 )
 
+# ── kline_share —— 进程内日线复用缓存 ──
+from scripts._utils.kline_share import (  # noqa: E402, F401
+    get_kline_cached,
+)
+
 # ── metadata ──
 from scripts._utils.metadata import (  # noqa: E402, F401
     exclusion_reason,
@@ -83,6 +88,11 @@ from scripts._utils.universe import (  # noqa: E402, F401
     get_all_tickers,
     get_astock_tickers,
     get_sqlite_conn,
+)
+
+# ── valuation_snapshot —— 公共 PE/估值快照缓存 ──
+from scripts._utils.valuation_snapshot import (  # noqa: E402, F401
+    fetch_pe_snapshot,
 )
 
 # ════════════════════════════════════════════════════════
