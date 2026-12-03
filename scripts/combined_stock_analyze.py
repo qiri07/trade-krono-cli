@@ -19,6 +19,7 @@ from loguru import logger
 from scripts._utils import normalize_ticker_key
 from scripts.combined_stock_models import BacktestView, StockCandidate
 from scripts.daily_analysis import analyze_stock
+from trade_krono_cli.cache import get_cache
 from trade_krono_cli.eval_data import EvalRecord
 from trade_krono_cli.research_db import ResearchDatabase
 
@@ -27,8 +28,25 @@ TA_ANALYZE_WORKERS = 4
 
 
 def _analyze_one(cand: StockCandidate, date_str: str) -> StockCandidate | None:
-    """分析单只候选；无数据返回 None（供线程池调用）。"""
+    """分析单只候选；无数据返回 None（供线程池调用）。
+
+    优先复用 ta_cache 中已落盘的 TA 分析结果（由 daily_analysis/whitelist 写入）：
+    命中时跳过 analyze_stock，避免重复的 K 线/估值网络调用；未命中再现场分析。
+    """
     ticker = normalize_ticker_key(cand.code)
+    try:
+        cached = get_cache().get_ta(ticker, date_str)
+    except Exception as e:  # 缓存读取失败不应阻断现场分析
+        logger.debug(f"  {cand.code} TA 缓存读取失败，现场分析: {e}")
+        cached = None
+    if cached is not None:
+        # 剔除缓存元数据，保持 cand.analysis 与 analyze_stock 输出 schema 一致
+        cached = dict(cached)
+        cached.pop("_cache_version", None)
+        cached.pop("_cache_created", None)
+        cand.analysis = cached
+        logger.debug(f"  {cand.code} 复用 TA 缓存（date={date_str}），跳过重复分析")
+        return cand
     try:
         res = analyze_stock(ticker, end_date=date_str)
     except Exception as e:  # 单只失败不阻断整体

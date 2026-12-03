@@ -19,6 +19,7 @@ from scripts._utils import check_kline_regime
 from scripts.daily_analysis.kline import _fetch_and_save_kline, get_kline
 from scripts.daily_analysis.names import _get_stock_name, _preload_stock_names
 from scripts.valuation import _safe_float, evaluate_valuation
+from trade_krono_cli.cache import get_cache
 from trade_krono_cli.errors import DataInconsistencyError
 
 
@@ -48,35 +49,58 @@ def analyze_stock(ticker: str, end_date: str | None = None) -> dict[str, Any]:
     # 避免 6000+ 只逐只触发 baostock 网络查询导致并发池挂起
     _preload_stock_names()
 
+    result: dict[str, Any] | None = None
+
     # 第 1 步：尝试从缓存读取（带日期范围）
     df = get_kline(ticker, start="2020-01-01", end=end_date)
     if df is not None and len(df) >= 20:
         _check_regime_guard(ticker, df, end_date)
-        return _run_analysis(ticker, df, end_date)
+        result = _run_analysis(ticker, df, end_date)
 
     # 第 2 步：尝试全量缓存读取（兼容旧格式）
-    df = get_kline(ticker)
-    if df is not None and len(df) >= 20:
-        _check_regime_guard(ticker, df, end_date)
-        return _run_analysis(ticker, df, end_date)
+    if result is None or result.get("status") != "ok":
+        df = get_kline(ticker)
+        if df is not None and len(df) >= 20:
+            _check_regime_guard(ticker, df, end_date)
+            result = _run_analysis(ticker, df, end_date)
 
     # 第 3 步：从外部数据源拉取
-    logger.info(f"{ticker} 本地无缓存，尝试从外部源拉取...")
-    df = _fetch_and_save_kline(ticker, end_date)
-    if df is not None and len(df) >= 20:
-        _check_regime_guard(ticker, df, end_date)
-        return _run_analysis(ticker, df, end_date)
+    if result is None or result.get("status") != "ok":
+        logger.info(f"{ticker} 本地无缓存，尝试从外部源拉取...")
+        df = _fetch_and_save_kline(ticker, end_date)
+        if df is not None and len(df) >= 20:
+            _check_regime_guard(ticker, df, end_date)
+            result = _run_analysis(ticker, df, end_date)
 
-    name = _get_stock_name(ticker)
-    return {
-        "ticker": ticker,
-        "name": name,
-        "status": "no_data",
-        "score": 0.0,
-        "trend": "数据不足",
-        "ma_signal": "无",
-        "vol_signal": "无",
-    }
+    if result is None:
+        name = _get_stock_name(ticker)
+        result = {
+            "ticker": ticker,
+            "name": name,
+            "status": "no_data",
+            "score": 0.0,
+            "trend": "数据不足",
+            "ma_signal": "无",
+            "vol_signal": "无",
+        }
+
+    # 将成功的 TA 结果持久化到 ta_cache，供 combined_stock_analysis 等下游复用，
+    # 避免重复的 K 线/估值网络调用。写入失败不阻断主流程。
+    if result.get("status") == "ok":
+        _persist_ta(ticker, end_date, result)
+
+    return result
+
+
+def _persist_ta(ticker: str, date_str: str, result: dict[str, Any]) -> None:
+    """将 TA 分析结果写入 ta_cache，供 combined_stock_analysis 等下游复用。
+
+    写入失败仅记录 debug 日志，不应把分析主流程拖下来。
+    """
+    try:
+        get_cache().set_ta(ticker, date_str, result)
+    except Exception as e:  # 缓存写入失败应降级，不应把分析拖下来
+        logger.debug(f"{ticker} TA 缓存写入失败（日期={date_str}）: {e}")
 
 
 def _fetch_pe_data(ticker: str) -> dict[str, float | None]:
