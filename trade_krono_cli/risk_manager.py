@@ -19,6 +19,7 @@ from trade_krono_cli.market_state import (
     get_position_limit_for_state,
     get_stop_loss_multiplier_for_state,
 )
+from trade_krono_cli.trading_constraints.lot import round_shares_to_lot
 
 
 class SignalType(str, Enum):
@@ -43,7 +44,7 @@ class PositionSizingResult:
     """仓位计算结果。"""
     position_pct: float          # 建议仓位占总资金比例 (0-1)
     position_value: float        # 建议仓位金额
-    shares: int                  # 建议买入股数（已按 100 股整数倍取整）
+    shares: int                  # 建议买入股数（按板块申报单位取整：主板 100 股倍数/科创板 200 股起）
     risk_per_share: float        # 每股风险金额
     stop_loss_price: float       # 止损价
     take_profit_price: float     # 止盈价
@@ -191,6 +192,7 @@ def calculate_position_size(
     market_state: MarketState | str = MarketState.SIDEWAYS,
     signal_score: float = 0.5,              # 信号强度 0-1
     volatility_adjustment: float = 1.0,     # 额外波动率调整因子
+    ticker: str | None = None,             # 股票代码（用于申报单位取整：科创板 200 股起）
 ) -> PositionSizingResult:
     """
     计算建议仓位大小、止损止盈价位。
@@ -198,7 +200,8 @@ def calculate_position_size(
     基于 ATR 的动态仓位管理：
     - 风险金额 = 总资金 * 单笔风险% * 信号强度 * 波动率调整
     - 止损距离 = ATR * 倍数 * 市场状态调整
-    - 股数 = 风险金额 / 止损距离（向下取整到 100 股整数倍）
+    - 股数 = 风险金额 / 止损距离（按板块申报单位取整：主板 100 股倍数，
+      科创板 200 股起、1 股递增）
     - 仓位上限受单只最大仓位、市场状态仓位上限双重约束
     """
     # 获取信号类型参数
@@ -235,8 +238,8 @@ def calculate_position_size(
     # 理论股数
     raw_shares = risk_amount / stop_distance
 
-    # 向下取整到 100 股整数倍（A 股最小交易单位）
-    shares = int(raw_shares // 100) * 100
+    # 按板块申报单位取整（主板 100 股整数倍；科创板 200 股起、1 股递增）
+    shares = round_shares_to_lot(raw_shares, ticker)
 
     if shares <= 0:
         return PositionSizingResult(
@@ -259,8 +262,8 @@ def calculate_position_size(
     # 双重仓位上限检查
     max_allowed_value = portfolio_value * min(params["max_position"], position_limit)
     if position_value > max_allowed_value:
-        # 压缩到上限
-        shares = int((max_allowed_value / entry_price) // 100) * 100
+        # 压缩到上限（同样按板块申报单位取整）
+        shares = round_shares_to_lot(max_allowed_value / entry_price, ticker)
         position_value = shares * entry_price
         actual_position_pct = position_value / portfolio_value
 

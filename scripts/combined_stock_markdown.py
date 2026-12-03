@@ -28,6 +28,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from loguru import logger
 
+from scripts._utils import is_post_close_trading_window
+
 # ─────────────────────────────────────────────────────────────────────────────
 # 常量与文案
 # ─────────────────────────────────────────────────────────────────────────────
@@ -479,6 +481,17 @@ def build_markdown_report(payload: dict[str, Any], top_radar: int = 5) -> str:
         "---",
         "",
     ]
+
+    if is_post_close_trading_window():
+        header.extend(
+            [
+                "> 🕐 当前处于**盘后固定价格交易**窗口（15:05-15:30）："
+                "可申报以当日收盘价买卖，适合执行本报告信号。",
+                "",
+                "---",
+                "",
+            ]
+        )
 
     body: list[str] = []
     body += render_market_state(payload)

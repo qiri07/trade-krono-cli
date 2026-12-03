@@ -71,6 +71,46 @@ def compute_limit_prices(
     return limit_up, limit_down
 
 
+# ═══════════════════════════════════════════════════════════════════════════════
+# 新股上市首日价格范围
+# ═══════════════════════════════════════════════════════════════════════════════
+
+# 上市首日（无涨跌幅限制期）申报价格范围（相对发行价）
+FIRST_DAY_OPEN_AUCTION_RANGE = (0.80, 1.20)   # 开盘/收盘集合竞价：发行价 80%~120%
+FIRST_DAY_CONTINUOUS_RANGE = (0.64, 1.44)     # 连续竞价：发行价 64%~144%
+
+
+def compute_first_day_price_range(
+    issue_price: float,
+    phase: str = "continuous",
+) -> tuple[float | None, float | None]:
+    """计算新股上市首日申报价格范围（相对发行价）。
+
+    上市首日无涨跌幅限制，但申报价格仍受范围约束：
+      - 集合竞价（开盘 9:15-9:25 / 收盘 14:57-15:00）：发行价 80%~120%
+      - 连续竞价：发行价 64%~144%
+
+    Parameters
+    ----------
+    issue_price : 发行价
+    phase : "auction"（集合竞价）或 "continuous"（连续竞价，默认）
+
+    Returns
+    -------
+    (lower, upper) 申报价格范围；issue_price 无效时返回 (None, None)
+
+    """
+    if issue_price is None or issue_price <= 0:
+        return None, None
+    low_ratio, high_ratio = (
+        FIRST_DAY_CONTINUOUS_RANGE if phase == "continuous" else FIRST_DAY_OPEN_AUCTION_RANGE
+    )
+    return (
+        round(issue_price * low_ratio, 2),
+        round(issue_price * high_ratio, 2),
+    )
+
+
 def check_limit_status(
     ticker: str,
     current_price: float,

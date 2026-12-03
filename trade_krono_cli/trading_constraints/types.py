@@ -18,3 +18,5 @@ class TradingConstraintResult:
     limit_up_price: float | None = None  # 今日涨停价
     limit_down_price: float | None = None  # 今日跌停价
     is_st: bool = False  # 是否为 ST 标的
+    cage_upper: float | None = None  # 价格笼子上限（买入基准价×102%）
+    cage_lower: float | None = None  # 价格笼子下限（卖出基准价×98%）

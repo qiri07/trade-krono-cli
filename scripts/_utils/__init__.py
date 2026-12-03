@@ -117,6 +117,30 @@ def expected_trading_day(now: datetime | None = None) -> str:
     return day.strftime("%Y-%m-%d")
 
 
+# 盘后固定价格交易窗口（15:05-15:30，2026-07-06 起扩展至全部 A 股及 ETF）
+POST_CLOSE_WINDOW_START = (15, 5)
+POST_CLOSE_WINDOW_END = (15, 30)
+
+
+def is_post_close_trading_window(now: datetime | None = None) -> bool:
+    """判断当前时刻是否处于盘后固定价格交易窗口（15:05-15:30）。
+
+    盘后固定价格交易以当日收盘价成交，适合收盘后生成的选股信号
+    在次日开盘前/当日盘后执行。周末/节假日无窗口（粗略按工作日判断）。
+
+    Args:
+        now: 用于测试注入的时间，缺省取 ``datetime.now()``。
+
+    Returns:
+        是否在盘后固定价格交易窗口内。
+    """
+    current = now or datetime.now()
+    if current.weekday() >= 5:
+        return False
+    hm = (current.hour, current.minute)
+    return POST_CLOSE_WINDOW_START <= hm <= POST_CLOSE_WINDOW_END
+
+
 # ════════════════════════════════════════════════════════
 # Provider 链配置（保留在本模块，未单独拆分子模块）
 # ════════════════════════════════════════════════════════

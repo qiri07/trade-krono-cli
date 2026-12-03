@@ -22,9 +22,12 @@ from trade_krono_cli.constraints_config import ConstraintConfig
 from trade_krono_cli.trading_constraints.cost import compute_transaction_cost
 from trade_krono_cli.trading_constraints.limits import (
     check_limit_status,
+    compute_first_day_price_range,
     compute_limit_prices,
     detect_exchange,
 )
+from trade_krono_cli.trading_constraints.lot import min_order_lot, round_shares_to_lot
+from trade_krono_cli.trading_constraints.price_cage import check_price_cage
 from trade_krono_cli.trading_constraints.st_check import _is_st_by_name, check_st_status
 from trade_krono_cli.trading_constraints.t1 import T1Tracker, enforce_t1  # noqa: F401
 from trade_krono_cli.trading_constraints.types import TradingConstraintResult
@@ -36,11 +39,15 @@ __all__ = [
     "check_st_status",
     "detect_exchange",
     "compute_limit_prices",
+    "compute_first_day_price_range",
     "check_limit_status",
     "enforce_t1",
     "compute_transaction_cost",
     "check_all_constraints",
     "filter_by_constraints",
+    "check_price_cage",
+    "min_order_lot",
+    "round_shares_to_lot",
 ]
 
 
