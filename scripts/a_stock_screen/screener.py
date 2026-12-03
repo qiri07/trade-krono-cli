@@ -11,7 +11,6 @@
 
 from __future__ import annotations
 
-import sqlite3
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any  # 值类型混杂（float/int/bool/str/None），使用 Any 避免冗余 Union
@@ -21,7 +20,6 @@ from loguru import logger
 
 from scripts._utils import (
     get_cache_db_path,
-    get_sqlite_conn,
     is_bse_code,
     is_etf_ticker,
     is_st_name,
@@ -29,6 +27,7 @@ from scripts._utils import (
     normalize_ticker_key,
     strip_ticker_prefix,
 )
+from scripts._utils.kline_share import get_kline_cached
 from scripts.a_stock_screen.constants import (
     ASTOCK_FUNDAMENTAL_RULES,
     ASTOCK_LIQUIDITY_RULES,
@@ -107,25 +106,11 @@ class AStockScreenResult:
 # ─────────────────────────────────────────────────────────────────────────────
 
 
-def _load_kline_full(conn: sqlite3.Connection, ticker: str) -> pd.DataFrame | None:
-    """从缓存读取该 ticker 的完整日线数据（已按日期升序排列，复用传入连接）。"""
-    row = conn.execute(
-        "SELECT data FROM kline_cache WHERE ticker = ?", (ticker,)
-    ).fetchone()
-    if not row:
-        return None
-    try:
-        from io import BytesIO
-
-        df = pd.read_pickle(BytesIO(row[0]))
-    except Exception as e:
-        logger.debug(f"{ticker} K线读取失败: {e}")
-        return None
+def _load_kline_full(ticker: str, db_path: str | None = None) -> pd.DataFrame | None:
+    """从缓存读取该 ticker 的完整日线数据（已按日期升序排列，复用进程内缓存）。"""
+    df = get_kline_cached(ticker, db_path)
     if df is None or df.empty:
         return None
-    ts_col = "timestamps" if "timestamps" in df.columns else "date"
-    df[ts_col] = pd.to_datetime(df[ts_col])
-    df = df.sort_values(ts_col).reset_index(drop=True)
     # 使用前清洗：假高低点会直接扭曲均线/突破/波动率判定。
     return repair_kline_df(df, ticker)
 
@@ -143,10 +128,10 @@ def _window_kline(df: pd.DataFrame | None, end_date: str, days: int) -> pd.DataF
 
 
 def _fetch_kline_window(
-    conn: sqlite3.Connection, ticker: str, end_date: str, days: int
+    ticker: str, end_date: str, days: int, db_path: str | None = None
 ) -> pd.DataFrame | None:
-    """从缓存读取最近 days 个交易日的日线数据（复用传入的连接，不再每只股票开关连接）。"""
-    return _window_kline(_load_kline_full(conn, ticker), end_date, days)
+    """从缓存读取最近 days 个交易日的日线数据（复用进程内缓存）。"""
+    return _window_kline(_load_kline_full(ticker, db_path), end_date, days)
 
 
 def _compute_technical_from_kline(df: pd.DataFrame | None) -> dict[str, Any]:  # 值类型混杂，Any 为合理
@@ -343,9 +328,7 @@ def screen_a_stock_candidates(
 
     results: dict[str, AStockScreenResult] = {}
 
-    conn = get_sqlite_conn(CACHE_DB)
-    try:
-        for code in codes:
+    for code in codes:
             ticker = normalize_ticker_key(code)
             bare = strip_ticker_prefix(ticker)
 
@@ -362,7 +345,7 @@ def screen_a_stock_candidates(
             is_st = bool(meta.get("is_st")) or is_st_name(name)
 
             # 从 K 线读取：完整历史（用于上市时长）及最近 30 日窗口（用于流动性/停牌）
-            df_full = _load_kline_full(conn, ticker)
+            df_full = _load_kline_full(ticker)
             listing_days = int(len(df_full)) if df_full is not None else None
             kline = _window_kline(df_full, date_str, days=30)
             tech = _compute_technical_from_kline(kline)
@@ -396,9 +379,6 @@ def screen_a_stock_candidates(
                 suspension_days_30d=tech.get("suspension_days_30d", 0),
             )
             results[code] = result
-    finally:
-        conn.close()
-
     # 统计通过规则
     passed_codes: list[str] = []
     for code, result in results.items():

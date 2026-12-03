@@ -183,9 +183,8 @@ class TestComputeMacdForTicker:
         from scripts.multi_line_resonance import _compute_macd_for_ticker
 
         mock_data = _make_mock_kline(750, "up")
-        with patch("scripts.multi_line_resonance.sqlite3.connect") as mock_connect:
-            mock_conn = mock_connect.return_value
-            mock_conn.execute.return_value.fetchone.return_value = (mock_data,)
+        with patch("scripts.multi_line_resonance.get_kline_cached") as mock_get_kline:
+            mock_get_kline.return_value = pd.read_pickle(io.BytesIO(mock_data))
             result = _compute_macd_for_ticker("sh.600519", Path("/tmp/fake.db"))
         assert result is not None
         assert result["d_macd"] > 0
@@ -195,31 +194,26 @@ class TestComputeMacdForTicker:
         from scripts.multi_line_resonance import _compute_macd_for_ticker
 
         mock_data = _make_mock_kline(500, "down")
-        with patch("scripts.multi_line_resonance.sqlite3.connect") as mock_connect:
-            mock_conn = mock_connect.return_value
-            mock_conn.execute.return_value.fetchone.return_value = (mock_data,)
+        with patch("scripts.multi_line_resonance.get_kline_cached") as mock_get_kline:
+            mock_get_kline.return_value = pd.read_pickle(io.BytesIO(mock_data))
             result = _compute_macd_for_ticker("sh.600519", Path("/tmp/fake.db"))
         assert result is None
 
     def test_missing_record_returns_none(self) -> None:
+        """K 线缓存无记录时返回 None。"""
         from scripts.multi_line_resonance import _compute_macd_for_ticker
 
-        with patch("scripts.multi_line_resonance.sqlite3.connect") as mock_connect:
-            mock_conn = mock_connect.return_value
-            mock_conn.execute.return_value.fetchone.return_value = None
+        with patch("scripts.multi_line_resonance.get_kline_cached") as mock_get_kline:
+            mock_get_kline.return_value = None
             assert _compute_macd_for_ticker("sh.999999", Path("/tmp/fake.db")) is None
 
     def test_too_short_data_returns_none(self) -> None:
+        """K 线数据不足 50 行时返回 None。"""
         from scripts.multi_line_resonance import _compute_macd_for_ticker
 
         df = pd.DataFrame({"timestamps": ["2026-01-01"], "close": [100.0]})
-        buf = io.BytesIO()
-        df.to_pickle(buf)
-        short_data = buf.getvalue()
-
-        with patch("scripts.multi_line_resonance.sqlite3.connect") as mock_connect:
-            mock_conn = mock_connect.return_value
-            mock_conn.execute.return_value.fetchone.return_value = (short_data,)
+        with patch("scripts.multi_line_resonance.get_kline_cached") as mock_get_kline:
+            mock_get_kline.return_value = df
             assert _compute_macd_for_ticker("sh.600519", Path("/tmp/fake.db")) is None
 
 
@@ -249,101 +243,88 @@ class TestGetAllTickers:
 
 
 class TestFetchPeSnapshot:
-    """PE 快照获取测试（mock subprocess，直接 patch 模块变量）。"""
+    """PE 快照获取测试（mock subprocess，对 scripts._utils.valuation_snapshot.fetch_pe_snapshot）。"""
 
     def test_api_key_missing_returns_empty(self) -> None:
+        """未配置 API Key 时不发网络请求，返回空。"""
         with patch.dict("os.environ", {"HITHINK_FINANCE_API_KEY": ""}, clear=True):
-            import importlib
+            from scripts._utils.valuation_snapshot import fetch_pe_snapshot
 
-            import scripts.multi_line_resonance as mod
-
-            importlib.reload(mod)
-            result = mod._fetch_pe_snapshot(["sh.600519"])
-            assert result == {}
+            result = fetch_pe_snapshot(["sh.600519"], use_cache=False)
+        assert result == {}
 
     def test_success_response(self) -> None:
-        from scripts.multi_line_resonance import _fetch_pe_snapshot
+        from scripts._utils.valuation_snapshot import fetch_pe_snapshot
 
         mock_output = (
             '{"code":0,"data":{"item":[{"thscode":"600519.SH",'
             '"pe_ttm":28.5,"name":"贵州茅台"}]}}\n200'
         )
-        with (
-            patch("scripts.multi_line_resonance.subprocess.run") as mock_run,
-            patch("scripts.multi_line_resonance._FUYAO_API_KEY", "fake_key"),
-        ):
+        with patch("scripts._utils.valuation_snapshot.subprocess.run") as mock_run:
             mock_run.return_value.stdout = mock_output
-            result = _fetch_pe_snapshot(["sh.600519"])
+            result = fetch_pe_snapshot(["sh.600519"], use_cache=False)
         assert "600519" in result
         assert result["600519"]["pe"] == 28.5
         assert result["600519"]["name"] == "贵州茅台"
 
     def test_pe_zero_not_included(self) -> None:
-        from scripts.multi_line_resonance import _fetch_pe_snapshot
+        from scripts._utils.valuation_snapshot import fetch_pe_snapshot
 
         mock_output = (
             '{"code":0,"data":{"item":[{"thscode":"600519.SH","pe_ttm":0,"name":"X"}]}}\n200'
         )
-        with (
-            patch("scripts.multi_line_resonance.subprocess.run") as mock_run,
-            patch("scripts.multi_line_resonance._FUYAO_API_KEY", "fake_key"),
-        ):
+        with patch("scripts._utils.valuation_snapshot.subprocess.run") as mock_run:
             mock_run.return_value.stdout = mock_output
-            result = _fetch_pe_snapshot(["sh.600519"])
+            result = fetch_pe_snapshot(["sh.600519"], use_cache=False)
         assert "600519" not in result
 
     def test_http_error_skipped(self) -> None:
-        from scripts.multi_line_resonance import _fetch_pe_snapshot
+        from scripts._utils.valuation_snapshot import fetch_pe_snapshot
 
         mock_output = '{"code":0}\n500'
-        with (
-            patch("scripts.multi_line_resonance.subprocess.run") as mock_run,
-            patch("scripts.multi_line_resonance._FUYAO_API_KEY", "fake_key"),
-        ):
+        with patch("scripts._utils.valuation_snapshot.subprocess.run") as mock_run:
             mock_run.return_value.stdout = mock_output
-            result = _fetch_pe_snapshot(["sh.600519"])
+            result = fetch_pe_snapshot(["sh.600519"], use_cache=False)
         assert result == {}
 
 
 class TestFetchHkPeSnapshot:
-    """港股 PE 快照获取测试（mock requests）。"""
+    """港股 PE 快照获取测试（mock requests，对 scripts._utils.fetch_hk_pe_snapshot）。"""
 
     def test_success(self) -> None:
-        from scripts.multi_line_resonance import _fetch_hk_pe_snapshot
+        from scripts._utils import fetch_hk_pe_snapshot
 
         # Tencent API: 60+ pipe-separated fields, PE at index 39
         fields = [""] * 60
         fields[1] = "腾讯控股"
         fields[39] = "15.52"
         mock_text = f"v_hk00700={'~'.join(fields)}"
-        with patch("scripts.multi_line_resonance.requests.get") as mock_get:
+        with patch("scripts._utils.requests.get") as mock_get:
             mock_resp = MagicMock()
             mock_resp.text = mock_text
             mock_resp.raise_for_status.return_value = None
             mock_get.return_value = mock_resp
-            result = _fetch_hk_pe_snapshot(["hk.00700"])
+            result = fetch_hk_pe_snapshot(["hk.00700"])
         assert "hk00700" in result
         assert result["hk00700"]["pe"] == 15.52
 
     def test_missing_parts_skipped(self) -> None:
-        from scripts.multi_line_resonance import _fetch_hk_pe_snapshot
+        from scripts._utils import fetch_hk_pe_snapshot
 
         mock_text = "v_hk99999=~short~~"
-        with patch("scripts.multi_line_resonance.requests.get") as mock_get:
+        with patch("scripts._utils.requests.get") as mock_get:
             mock_resp = MagicMock()
             mock_resp.text = mock_text
             mock_resp.raise_for_status.return_value = None
             mock_get.return_value = mock_resp
-            result = _fetch_hk_pe_snapshot(["hk.99999"])
+            result = fetch_hk_pe_snapshot(["hk.99999"])
         assert result == {}
 
     def test_network_error_handled(self) -> None:
-        from scripts.multi_line_resonance import _fetch_hk_pe_snapshot
+        from scripts._utils import fetch_hk_pe_snapshot
 
-        with patch(
-            "scripts.multi_line_resonance.requests.get", side_effect=RuntimeError("timeout")
-        ):
-            result = _fetch_hk_pe_snapshot(["hk.00700"])
+        with patch("scripts._utils.requests.get", side_effect=RuntimeError("timeout")):
+            result = fetch_hk_pe_snapshot(["hk.00700"])
         assert result == {}
 
 

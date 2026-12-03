@@ -17,19 +17,13 @@
 from __future__ import annotations
 
 import argparse
-import io
 import json
-import os
-import sqlite3  # noqa: F401  # 测试需 mock scripts.multi_line_resonance.sqlite3.connect
-import subprocess
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
 from pathlib import Path
 from typing import Any
-
-import requests
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -39,148 +33,24 @@ from loguru import logger
 from scripts._utils import (
     PE_MAX_TECH,
     check_data_freshness,
+    fetch_hk_pe_snapshot,
+    fetch_pe_snapshot,
     get_astock_tickers,
     get_cache_db_path,
-    get_sqlite_conn,
     is_etf_ticker,
     is_st_name,
     strip_ticker_prefix,
-    ticker_to_thscode,
 )
+from scripts._utils.kline_share import get_kline_cached
 from scripts.daily_analysis import ai_verify
 from scripts.feishu_utils import load_config, send_notification
-from scripts.universe_filter import apply_universe_filter
+from scripts.universe_filter import consume_universe
 from trade_krono_cli.kline_quality import repair_kline_df
 
 # ── 路径常量 ─────────────────────────────────────────────────────────────────
 
 _RESULTS_DIR = Path("outputs/results")
 _RESULTS_DIR.mkdir(parents=True, exist_ok=True)
-
-# ── 同花顺 Fuyao API（估值快照）─────────────────────────────────────────────
-_FUYAO_BASE = "https://fuyao.aicubes.cn"
-_FUYAO_API_KEY = (
-    os.getenv("HITHINK_FINANCE_API_KEY", "").strip() or os.getenv("FUYAO_API_KEY", "").strip()
-)
-
-
-def _fetch_hk_pe_snapshot(tickers: list[str], batch_size: int = 50) -> dict[str, dict[str, Any]]:
-    """批量获取港股的 PE_TTM 和名称（通过腾讯行情接口）。
-
-    Parameters
-    ----------
-    tickers : list[str]
-        hk. 前缀的股票代码列表，如 ["hk.00700", "hk.09988"]
-    batch_size : int
-        每批数量，默认 50
-
-    Returns
-    -------
-    dict[str, dict]
-        {6位代码: {"pe": pe_ttm, "name": stock_name}}
-    """
-    result: dict[str, dict[str, Any]] = {}
-    for i in range(0, len(tickers), batch_size):
-        batch = tickers[i : i + batch_size]
-        codes = ",".join(t.replace("hk.", "") for t in batch)
-        url = f"https://qt.gtimg.cn/q=hk{codes}"
-        try:
-            r = requests.get(url, timeout=10)
-            r.raise_for_status()
-            for line in r.text.strip().split(";"):
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    prefix, data = line.split("=", 1)
-                    raw_code = prefix.replace("v_", "").lower()
-                    parts = data.strip('"').split("~")
-                    if len(parts) < 40:
-                        continue
-                    name = parts[1].strip() if len(parts) > 1 else ""
-                    pe_raw = parts[39]
-                    if not pe_raw or pe_raw == "--":
-                        continue
-                    try:
-                        pe_f = float(pe_raw)
-                    except (TypeError, ValueError):
-                        continue
-                    result[raw_code] = {"pe": pe_f, "name": name}
-                except Exception:
-                    logger.debug(f"港股 PE 解析失败: {raw_code}")
-                    continue
-        except Exception as e:
-            logger.debug(f"港股 PE 获取失败（批次 {i // batch_size + 1}）: {str(e)[:80]}")
-    return result
-
-
-def _fetch_pe_snapshot(tickers: list[str], batch_size: int = 50) -> dict[str, dict]:
-    """批量获取 A 股的 PE_TTM 和名称（通过同花顺 Fuyao API）。
-
-    Parameters
-    ----------
-    tickers : list[str]
-        sh./sz. 前缀的股票代码列表
-    batch_size : int
-        每批数量，默认 50
-
-    Returns
-    -------
-    dict[str, dict]
-        {6位代码: {"pe": pe_ttm, "name": stock_name}}，
-        获取失败或 PE 缺失的 code 不出现在结果中
-    """
-    if not _FUYAO_API_KEY:
-        logger.warning("HITHINK_FINANCE_API_KEY 未配置，跳过 PE 过滤")
-        return {}
-
-    result: dict[str, dict] = {}
-    for i in range(0, len(tickers), batch_size):
-        batch_tickers = tickers[i : i + batch_size]
-        ths_param = ",".join(ticker_to_thscode(t) for t in batch_tickers)
-        url = f"{_FUYAO_BASE}/api/a-share/valuations/snapshot?thscodes={ths_param}"
-        cmd = [
-            "curl",
-            "-s",
-            "--max-time",
-            "10",
-            "-w",
-            "\n%{http_code}",
-            url,
-            "-H",
-            f"X-api-key: {_FUYAO_API_KEY}",
-            "-A",
-            "MultiLineResonance/1.0",
-        ]
-        try:
-            r = subprocess.run(cmd, capture_output=True, text=True, timeout=12)
-            stdout = r.stdout.strip()
-            nl = stdout.rfind("\n")
-            if nl < 0:
-                continue
-            body, http_code = stdout[:nl], int(stdout[nl + 1 :])
-            if http_code != 200:
-                continue
-            data = json.loads(body)
-            if data.get("code") != 0:
-                continue
-            for item in data.get("data", {}).get("item", []):
-                thscode = item.get("thscode", "")
-                code_key = thscode.split(".")[0] if "." in thscode else thscode
-                pe_raw = item.get("pe_ttm")
-                name = item.get("name", "").strip()
-                if pe_raw is None:
-                    continue
-                try:
-                    pe_f = float(pe_raw)
-                    if pe_f > 0:
-                        result[code_key] = {"pe": pe_f, "name": name}
-                except (TypeError, ValueError):
-                    pass
-        except Exception as e:
-            logger.debug(f"PE 获取失败（批次 {i // batch_size + 1}）: {str(e)[:80]}")
-    return result
-
 
 def _macd(values: pd.Series, fast: int = 12, slow: int = 26) -> tuple[float, float]:
     """计算给定价格序列的最新及前一期 MACD DIF 值。
@@ -231,23 +101,8 @@ def _compute_macd_for_ticker(ticker: str, db_path: Path) -> dict[str, Any] | Non
         {ticker, d_macd, w_macd, m_macd, d_ok, w_ok, m_ok, ...}
         若三线均共振则 d_ok/w_ok/m_ok 均为 True
     """
-    conn = get_sqlite_conn(db_path)
-    # ETF 无复权概念，缓存统一按 adjustflag='1' 存储，与普通股票一致
-    row = conn.execute(
-        "SELECT data FROM kline_cache WHERE ticker=? AND freq='d' AND adjustflag='1'",
-        (ticker,),
-    ).fetchone()
-    conn.close()
-
-    if row is None:
-        return None
-
-    try:
-        df = pd.read_pickle(io.BytesIO(row[0]))
-    except Exception:
-        return None
-
-    if not isinstance(df, pd.DataFrame):
+    df = get_kline_cached(ticker, str(db_path))
+    if df is None or df.empty:
         return None
     # 使用前清洗复权口径混入，避免假高低点扭曲均线/分位/波动率。
     repaired = repair_kline_df(df, ticker)
@@ -499,7 +354,7 @@ def main() -> None:
         sys.exit(1)
 
     # ── 前置统一股票池过滤（ST/北交所/ETF/次新/停牌/低价/低流动性/市值） ──
-    tickers = apply_universe_filter(tickers, date_str, label="三线共振")
+    tickers = consume_universe(tickers, date_str, label="三线共振")
     if not tickers:
         logger.warning("⚠️  前置股票池过滤后无剩余标的，退出")
         sys.exit(0)
@@ -516,12 +371,12 @@ def main() -> None:
     ]
     hk_stocks = [r["ticker"] for r in results if r["ticker"].startswith("hk.")]
     try:
-        pe_map = _fetch_pe_snapshot(a_stocks)
+        pe_map = fetch_pe_snapshot(a_stocks)
     except Exception as e:
         logger.debug(f"PE 获取失败: {str(e)[:80]}")
     if hk_stocks:
         try:
-            hk_pe_map = _fetch_hk_pe_snapshot(hk_stocks)
+            hk_pe_map = fetch_hk_pe_snapshot(hk_stocks)
             pe_map.update(hk_pe_map)
             logger.info(f"📊 港股 PE 获取：{len(hk_pe_map)}/{len(hk_stocks)} 只")
         except Exception as e:

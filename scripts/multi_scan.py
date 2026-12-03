@@ -10,9 +10,6 @@
 from __future__ import annotations
 
 import argparse
-import json
-import os
-import subprocess
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -27,16 +24,16 @@ from loguru import logger
 from scripts._utils import (
     PE_MAX_TECH,
     check_data_freshness,
+    fetch_pe_snapshot,
     get_astock_tickers,
     get_cache_db_path,
     is_etf_ticker,
     is_st_name,
     strip_ticker_prefix,
-    ticker_to_thscode,
 )
 from scripts.daily_analysis import _load_env, analyze_stock
 from scripts.feishu_utils import load_config, send_notification
-from scripts.universe_filter import apply_universe_filter
+from scripts.universe_filter import consume_universe
 from scripts.valuation import _safe_float, evaluate_valuation
 from trade_krono_cli.config import get_settings
 
@@ -58,83 +55,8 @@ def _get_results_dir() -> Path:
 _RESULTS_DIR = _get_results_dir()
 _RESULTS_DIR.mkdir(parents=True, exist_ok=True)
 
-# ── 同花顺 Fuyao API（估值快照）─────────────────────────────────────────────
-_FUYAO_BASE = "https://fuyao.aicubes.cn"
-_FUYAO_API_KEY = (
-    os.getenv("HITHINK_FINANCE_API_KEY", "").strip() or os.getenv("FUYAO_API_KEY", "").strip()
-)
-
 # akshare 惰性持有器：仅在需要 PE 分位时首次导入，便于测试替换
 _AK: Any = None
-
-
-def _fetch_pe_snapshot(tickers: list[str], batch_size: int = 50) -> dict[str, dict]:
-    """批量获取股票的 PE_TTM 和名称（通过同花顺 Fuyao API）。
-
-    Parameters
-    ----------
-    tickers : list[str]
-        sh./sz. 前缀的股票代码列表
-    batch_size : int
-        每批数量，默认 50
-
-    Returns
-    -------
-    dict[str, dict]
-        {ticker（6位代码）: {"pe": pe_ttm, "name": stock_name}}，
-        获取失败或 PE 缺失的 code 不出现在结果中
-    """
-    if not _FUYAO_API_KEY:
-        logger.warning("FUYAO_API_KEY 未配置，跳过 PE 过滤")
-        return {}
-
-    result: dict[str, dict] = {}
-    for i in range(0, len(tickers), batch_size):
-        batch_tickers = tickers[i : i + batch_size]
-        ths_param = ",".join(ticker_to_thscode(t) for t in batch_tickers)
-        url = f"{_FUYAO_BASE}/api/a-share/valuations/snapshot?thscodes={ths_param}"
-        cmd = [
-            "curl",
-            "-s",
-            "--max-time",
-            "10",
-            "-w",
-            "\n%{http_code}",
-            url,
-            "-H",
-            f"X-api-key: {_FUYAO_API_KEY}",
-            "-A",
-            "MultiScan/1.0",
-        ]
-        try:
-            r = subprocess.run(cmd, capture_output=True, text=True, timeout=12)
-            stdout = r.stdout.strip()
-            nl = stdout.rfind("\n")
-            if nl < 0:
-                continue
-            body, http_code = stdout[:nl], int(stdout[nl + 1 :])
-            if http_code != 200:
-                continue
-            data = json.loads(body)
-            if data.get("code") != 0:
-                continue
-            for item in data.get("data", {}).get("item", []):
-                thscode = item.get("thscode", "")
-                # thscode 格式: 600887.SH → 取前6位作为 key
-                code_key = thscode.split(".")[0] if "." in thscode else thscode
-                pe_raw = item.get("pe_ttm")
-                name = item.get("name", "").strip()
-                if pe_raw is None:
-                    continue
-                try:
-                    pe_f = float(pe_raw)
-                    if pe_f > 0:
-                        result[code_key] = {"pe": pe_f, "name": name}
-                except (TypeError, ValueError):
-                    pass
-        except Exception as e:
-            logger.debug(f"PE 获取失败（批次 {i // batch_size + 1}）: {e}")
-    return result
 
 
 def _filter_by_pe(
@@ -472,7 +394,7 @@ def main() -> None:
     tickers = get_astock_tickers(db_path, logger.info)
 
     # ── 前置统一股票池过滤（ST/北交所/ETF/次新/停牌/低价/低流动性/市值） ──
-    tickers = apply_universe_filter(tickers, args.date, label="多头排列")
+    tickers = consume_universe(tickers, args.date, label="多头排列")
     if not tickers:
         logger.warning("⚠️  前置股票池过滤后无剩余标的，退出")
         sys.exit(0)
@@ -488,7 +410,7 @@ def main() -> None:
         pe_tickers = [r["ticker"] for r in stock_results]
         if pe_tickers:
             logger.info(f"📊 获取 {len(pe_tickers)} 只股票的 PE 数据用于过滤...")
-            pe_map = _fetch_pe_snapshot(pe_tickers)
+            pe_map = fetch_pe_snapshot(pe_tickers)
             logger.info(f"  PE API 返回 {len(pe_map)} 只有效数据")
         stock_results, pe_removed = _filter_by_pe(stock_results, pe_map)
         logger.info(

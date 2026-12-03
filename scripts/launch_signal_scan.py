@@ -29,13 +29,12 @@ from __future__ import annotations
 
 import argparse
 import json
-import sqlite3
 import sys
-from io import BytesIO
 from pathlib import Path
-from typing import cast
+from typing import TYPE_CHECKING, cast
 
-import pandas as pd
+if TYPE_CHECKING:
+    import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -47,6 +46,7 @@ from scripts._utils import (
     get_all_tickers,
     load_metadata_index,
 )
+from scripts._utils.kline_share import get_kline_cached
 from scripts._utils.launch_signals import (
     LaunchSignalParams,
     compute_launch_signal,
@@ -59,7 +59,8 @@ from trade_krono_cli.kline_quality import repair_kline_df
 def _load_kline_from_cache(ticker: str, db_path: Path) -> pd.DataFrame | None:
     """从 pipeline_cache.db 读取单只股票的全部日线 K 线（DataFrame）。
 
-    参考 trade_krono_cli.prediction_eval_backtest._get_price_from_cache 的读取模式。
+    复用 scripts._utils.kline_share.get_kline_cached 的进程内缓存，
+    避免逐只重复的 SQLite 查询与 pickle 反序列化。
 
     Parameters
     ----------
@@ -72,32 +73,9 @@ def _load_kline_from_cache(ticker: str, db_path: Path) -> pd.DataFrame | None:
         按 timestamps 升序排列的 K 线 DataFrame，含 close/high/low/volume 列；
         读取失败或无数据时返回 None。
     """
-    if not db_path.exists():
-        return None
-    try:
-        conn = sqlite3.connect(str(db_path), timeout=30.0)
-        cur = conn.cursor()
-        cur.execute(
-            "SELECT data FROM kline_cache WHERE ticker = ? ORDER BY end DESC LIMIT 1",
-            (ticker,),
-        )
-        row = cur.fetchone()
-        conn.close()
-    except sqlite3.Error:
-        return None
-    if row is None:
-        return None
-    try:
-        df = pd.read_pickle(BytesIO(row[0]))
-    except Exception:
-        return None
+    df = get_kline_cached(ticker, str(db_path))
     if df is None or df.empty:
         return None
-    # 统一列名小写，按 timestamps 升序
-    df = df.copy()
-    df.columns = [str(c).lower() for c in df.columns]
-    if "timestamps" in df.columns:
-        df = df.sort_values("timestamps").reset_index(drop=True)
     required = {"close", "high", "low", "volume"}
     if not required.issubset(set(df.columns)):
         return None

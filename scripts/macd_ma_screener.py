@@ -23,7 +23,6 @@ from __future__ import annotations
 import argparse
 import json
 import pickle
-import subprocess
 import sys
 import time
 from collections import defaultdict
@@ -41,18 +40,18 @@ from scripts._utils import (
     PE_MAX_TECH,
     ST_NAME_KEYWORDS_MINIMAL,
     fetch_hk_pe_snapshot,
+    fetch_pe_snapshot,
     get_astock_tickers,
     get_cache_db_path,
     get_sqlite_conn,
     is_etf_ticker,
     is_st_name,
     normalize_ticker_key,
-    ticker_to_thscode,
 )
 from scripts.indicators import calc_ma as _indicators_calc_ma
 from scripts.indicators import calc_macd_dif as _indicators_calc_macd_dif
 from scripts.stock_name_cache import resolve_stock_names
-from scripts.universe_filter import apply_universe_filter
+from scripts.universe_filter import consume_universe
 
 # ── 常量 ──────────────────────────────────────────────────────────────────────
 _RESULTS = Path("outputs/results")
@@ -299,69 +298,6 @@ def _load_local_metadata() -> tuple[dict[str, dict[str, object]], dict[str, floa
     return meta, pe_map
 
 
-def _fetch_pe_from_fuyao(codes: list[str], batch_size: int = 50) -> dict[str, float]:
-    """同花顺 Fuyao 估值快照批量补 PE_TTM（仅对本地 metadata 缺失的代码）。
-
-    返回 {6位裸代码: pe_ttm}，与调用方 `pe_extra.get(bare_code)` 对齐。
-    负/0 PE 丢弃（与 multi_line_resonance._fetch_pe_snapshot 一致）。
-    """
-    from os import getenv
-
-    api_key = getenv("HITHINK_FINANCE_API_KEY", "") or getenv("FUYAO_API_KEY", "")
-    if not api_key:
-        logger.warning("HITHINK_FINANCE_API_KEY 未配置，跳过 PE 批量补充")
-        return {}
-    base = "https://fuyao.10jqka.com.cn"
-    result: dict[str, float] = {}
-    # 先按 codes 切片，再转 thscode（与 multi_line_resonance._fetch_pe_snapshot 对齐，避免 O(n²) split）
-    for i in range(0, len(codes), batch_size):
-        batch_tickers = codes[i : i + batch_size]
-        ths_param = ",".join(ticker_to_thscode(c) for c in batch_tickers)
-        url = f"{base}/api/a-share/valuations/snapshot?thscodes={ths_param}"
-        try:
-            proc = subprocess.run(
-                [
-                    "curl",
-                    "-s",
-                    "--max-time",
-                    "10",
-                    "-w",
-                    "\n%{http_code}",
-                    url,
-                    "-H",
-                    f"X-api-key: {api_key}",
-                ],
-                capture_output=True,
-                text=True,
-                timeout=15,
-            )
-            stdout = proc.stdout.strip()
-            nl = stdout.rfind("\n")
-            if nl < 0:
-                continue
-            body, http_code = stdout[:nl], int(stdout[nl + 1 :])
-            if http_code != 200:
-                continue
-            data = json.loads(body)
-            if data.get("code") != 0:
-                continue
-            for item in data.get("data", {}).get("item", []):
-                thscode = item.get("thscode", "")
-                code_key = thscode.split(".")[0] if "." in thscode else thscode
-                pe_raw = item.get("pe_ttm")
-                if pe_raw is None:
-                    continue
-                try:
-                    pe_f = float(pe_raw)
-                    if pe_f > 0:  # 负/0 PE 丢弃（与现有实现对齐）
-                        result[code_key] = pe_f
-                except (TypeError, ValueError):
-                    pass
-        except Exception as e:
-            logger.debug(f"PE 快照批次 {i // batch_size + 1} 失败: {str(e)[:60]}")
-    return result
-
-
 # ── 核心扫描 ───────────────────────────────────────────────────────────────────
 def _scan_all(
     db_path: Path,
@@ -499,7 +435,7 @@ def run(
 
     # ── 前置统一股票池过滤（ST/北交所/ETF/次新/停牌/低价/低流动性/市值） ──
     cand_tickers = [str(r["ticker"]) for r in candidates]
-    cand_tickers = apply_universe_filter(cand_tickers, date_str, label="MACD+均线")
+    cand_tickers = consume_universe(cand_tickers, date_str, label="MACD+均线")
     cand_set = set(cand_tickers)
     candidates = [r for r in candidates if str(r["ticker"]) in cand_set]
     if not candidates:
@@ -534,17 +470,19 @@ def run(
 
     # PE 过滤：本地 metadata 优先，缺失走 Fuyao 批量补
     missing_pe = [str(r["ticker"]) for r in candidates if r["ticker"] not in pe_local]
-    pe_extra: dict[str, float] = {}
+    pe_extra: dict[str, dict] = {}
     if missing_pe:
         logger.info(f"📊 本地 PE 缺失 {len(missing_pe)} 只，Fuyao API 批量补充...")
-        pe_extra = _fetch_pe_from_fuyao(missing_pe)
+        pe_extra = fetch_pe_snapshot(missing_pe)
         logger.info(f"  PE 补充 {len(pe_extra)}/{len(missing_pe)} 只")
     for r in candidates:
         # HK 股票的 PE 已通过腾讯 API 补充，不再被本地/Fuyao 覆盖为 None
         if r.get("pe_ttm") is not None:
             continue
         ticker_str = str(r.get("ticker", ""))
-        r["pe_ttm"] = pe_local.get(ticker_str, pe_extra.get(ticker_str.split(".")[-1]))
+        bare = ticker_str.split(".")[-1]
+        entry = pe_extra.get(bare, {})
+        r["pe_ttm"] = pe_local.get(ticker_str, entry.get("pe") if entry else None)
 
     # PE ∈ (0, 30)：PE 缺失时不剔除（与 double_ma_golden_cross 一致，避免 metadata 缺失导致全军覆没）
     pe_kept: list[dict[str, object]] = []

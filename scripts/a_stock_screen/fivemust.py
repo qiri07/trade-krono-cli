@@ -18,11 +18,11 @@ from __future__ import annotations
 import json
 import sqlite3
 from dataclasses import dataclass, field
-from io import BytesIO
 from pathlib import Path
-from typing import Any  # 行情/K 线/财务字段值类型混杂，Any 为合理
+from typing import TYPE_CHECKING, Any  # 行情/K 线/财务字段值类型混杂，Any 为合理
 
-import pandas as pd
+if TYPE_CHECKING:
+    import pandas as pd
 from loguru import logger
 
 from scripts._utils import (
@@ -31,6 +31,7 @@ from scripts._utils import (
     normalize_ticker_key,
     strip_ticker_prefix,
 )
+from scripts._utils.kline_share import get_kline_cached
 from trade_krono_cli.kline_quality import repair_kline
 
 BUFFETT_CACHE_DB = Path("outputs/cache/buffett_cache.db")
@@ -174,27 +175,16 @@ class FiveMustResult:
 
 
 def _load_kline_to_date(
-    conn: sqlite3.Connection, ticker: str, date_str: str
+    ticker: str, date_str: str, db_path: str | Path | None = None
 ) -> pd.DataFrame | None:
-    """从 kline_cache 读取单只股票至 date_str 的日线（升序，不含 date_str 之后）。"""
-    row = conn.execute(
-        "SELECT data FROM kline_cache WHERE ticker = ? ORDER BY end DESC LIMIT 1",
-        (ticker,),
-    ).fetchone()
-    if not row or row[0] is None:
-        return None
-    try:
-        df = pd.read_pickle(BytesIO(row[0]))
-    except (OSError, ValueError, EOFError) as exc:
-        logger.debug(f"{ticker} K 线反序列化失败: {exc}")
-        return None
+    """从 kline_cache 读取单只股票至 date_str 的日线（升序，不含 date_str 之后）。
+
+    复用 scripts._utils.kline_share.get_kline_cached 的进程内缓存，
+    避免逐只重复的 SQLite 查询与 pickle 反序列化。
+    """
+    df = get_kline_cached(ticker, str(db_path), date_str)
     if df is None or df.empty:
         return None
-    ts_col = "timestamps" if "timestamps" in df.columns else "timestamp"
-    df = df.copy()
-    df[ts_col] = pd.to_datetime(df[ts_col])
-    df = df.sort_values(ts_col).reset_index(drop=True)
-    df = df.loc[df[ts_col] <= pd.Timestamp(date_str)]
     # 清洗复权口径混入：停牌占位符 + 整段后复权价都会制造假历史高低点，
     # 使 3 年分位/20 日波动率失真（见 trade_krono_cli/kline_quality.py）。
     repaired, report = repair_kline(df, ticker)
@@ -611,7 +601,7 @@ def screen_five_must(
             bare = strip_ticker_prefix(ticker)
             result = FiveMustResult(code=code, name=name_map.get(bare, ""))
 
-            df = _load_kline_to_date(conn, ticker, date_str)
+            df = _load_kline_to_date(ticker, date_str)
 
             # 条件 1：历史低位
             ok1, reason1, pct = _eval_cond1_history_low(df, date_str, FIVEMUST_RULES)
