@@ -303,6 +303,7 @@ class TestAiVerify:
         with (
             patch("scripts.daily_analysis.llm._ai_available", return_value=True),
             patch("scripts.daily_analysis.llm._get_llm_client", return_value=mock_client),
+            patch("scripts.daily_analysis.llm._endpoint_reachable", return_value=True),
         ):
             result = ai_verify(results, "2026-09-15")
 
@@ -356,6 +357,7 @@ class TestAiVerify:
         with (
             patch("scripts.daily_analysis.llm._ai_available", return_value=True),
             patch("scripts.daily_analysis.llm._get_llm_client", return_value=mock_client),
+            patch("scripts.daily_analysis.llm._endpoint_reachable", return_value=True),
             patch("scripts.daily_analysis.llm.wait_for_rate_limit"),
         ):
             result = ai_verify(results, "2026-09-15")
