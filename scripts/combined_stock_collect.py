@@ -10,6 +10,7 @@ from __future__ import annotations
 import csv
 import json
 import re
+from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
 
@@ -56,6 +57,52 @@ _SOURCE_LABELS: dict[str, str] = {
     "launch_signal": "大行情启动信号",
     "fivemust": "五必筛选",
 }
+
+
+def _valid_code6(code6: str) -> bool:
+    """6 位数字且非北交所代码视为有效证券代码。"""
+    return len(code6) == 6 and code6.isdigit() and not is_bse_code(code6)
+
+
+def _codes_from_json_array(
+    path: Path,
+    *,
+    field: str = "ticker",
+    items_key: str | None = None,
+    predicate: Callable[[dict[str, object]], bool] | None = None,
+) -> set[str]:
+    """从 JSON 文件提取指定字段的 6 位代码集合。
+
+    默认将顶层 JSON 数组逐项取 item[field]；设置 items_key 时，从
+    data[items_key] 取数组。每项经 normalize_ticker_key 归一化后取末段
+    6 位数字，排除北交所。字段缺失或非法项跳过；设置 predicate 时，
+    仅对 predicate(item) 为真的条目提取代码。
+    """
+    if not path.exists():
+        return set()
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError):
+        return set()
+    if items_key and isinstance(data, dict):
+        items = data.get(items_key, [])
+    elif isinstance(data, list):
+        items = data
+    else:
+        items = []
+    codes: set[str] = set()
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        if predicate is not None and not predicate(item):
+            continue
+        ticker = item.get(field, "")
+        if not ticker:
+            continue
+        code6 = normalize_ticker_key(ticker).split(".")[-1]
+        if _valid_code6(code6):
+            codes.add(code6)
+    return codes
 
 # 结果目录（collect_source_sets 的默认根；可用同名参数覆盖以支持测试隔离）
 # 默认通过 get_settings() 获取，见 collect_source_sets 中的 None 处理
@@ -148,20 +195,7 @@ def _codes_from_buffett_analysis_dirs(results_dir: Path, date_str: str) -> set[s
 
 def _codes_from_resonance(path: Path) -> set[str]:
     """从三线共振 JSON 提取 ticker 集合。"""
-    if not path.exists():
-        return set()
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (json.JSONDecodeError, OSError):
-        return set()
-    codes: set[str] = set()
-    for item in data if isinstance(data, list) else []:
-        ticker = item.get("ticker", "") if isinstance(item, dict) else ""
-        if ticker:
-            code6 = normalize_ticker_key(ticker).split(".")[-1]
-            if len(code6) == 6 and not is_bse_code(code6):
-                codes.add(code6)
-    return codes
+    return _codes_from_json_array(path)
 
 
 def _codes_from_multi_head(path: Path) -> set[str]:
@@ -170,25 +204,12 @@ def _codes_from_multi_head(path: Path) -> set[str]:
         return set()
     text = path.read_text(encoding="utf-8")
     found = set(re.findall(r"\b(?:sh|sz|bj|hk)\.(\d{6})", text))
-    return {code for code in found if not is_bse_code(code)}
+    return {code for code in found if _valid_code6(code)}
 
 
 def _codes_from_double_ma(path: Path) -> set[str]:
     """从双均线金叉 JSON 提取 ticker 集合。"""
-    if not path.exists():
-        return set()
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (json.JSONDecodeError, OSError):
-        return set()
-    codes: set[str] = set()
-    for item in data if isinstance(data, list) else []:
-        ticker = item.get("ticker", "") if isinstance(item, dict) else ""
-        if ticker:
-            code6 = normalize_ticker_key(ticker).split(".")[-1]
-            if len(code6) == 6 and not is_bse_code(code6):
-                codes.add(code6)
-    return codes
+    return _codes_from_json_array(path)
 
 
 def _codes_from_macd_ma(path: Path) -> set[str]:
@@ -201,19 +222,7 @@ def _codes_from_six_dim(path: Path) -> set[str]:
 
     JSON 结构：{"results": [{"code": "600519", ...}, ...]}，code 为 6 位裸代码。
     """
-    if not path.exists():
-        return set()
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (json.JSONDecodeError, OSError):
-        return set()
-    codes: set[str] = set()
-    for item in data.get("results", []) if isinstance(data, dict) else []:
-        if isinstance(item, dict) and item.get("code"):
-            code6 = str(item["code"]).split(".")[-1].strip()
-            if len(code6) == 6 and code6.isdigit() and not is_bse_code(code6):
-                codes.add(code6)
-    return codes
+    return _codes_from_json_array(path, field="code", items_key="results")
 
 
 def _codes_from_launch_signal(path: Path) -> set[str]:
@@ -222,20 +231,12 @@ def _codes_from_launch_signal(path: Path) -> set[str]:
     JSON 结构：{"signals": [{"code": "600519", "signal": true, ...}, ...]}，
     仅提取 signal=True 的条目，code 为 6 位裸代码。
     """
-    if not path.exists():
-        return set()
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (json.JSONDecodeError, OSError):
-        return set()
-    codes: set[str] = set()
-    signals = data.get("signals", []) if isinstance(data, dict) else []
-    for item in signals if isinstance(signals, list) else []:
-        if isinstance(item, dict) and item.get("signal") is True and item.get("code"):
-            code6 = str(item["code"]).split(".")[-1].strip()
-            if len(code6) == 6 and code6.isdigit() and not is_bse_code(code6):
-                codes.add(code6)
-    return codes
+    return _codes_from_json_array(
+        path,
+        field="code",
+        items_key="signals",
+        predicate=lambda item: item.get("signal") is True,
+    )
 
 
 def _codes_from_fivemust(path: Path) -> set[str]:
