@@ -63,6 +63,9 @@ def _push_feishu_buffett(result_file: str, ai_summary: str = "") -> None:
     ]
     if ai_summary.strip():
         args += ["--ai-summary", ai_summary]
+    if os.getenv("BUFFETT_NO_PUSH", "").strip():
+        print("  ⏭️  BUFFETT_NO_PUSH 已设置，跳过飞书推送", flush=True)
+        return
     try:
         result = subprocess.run(args, capture_output=True, text=True, timeout=20)  # noqa: S603
         if result.returncode == 0:
