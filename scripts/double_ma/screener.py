@@ -6,8 +6,6 @@
 from __future__ import annotations
 
 import json
-import pickle
-import sqlite3
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
@@ -19,7 +17,7 @@ from scripts._utils import (
     fetch_hk_pe_snapshot,
     get_all_tickers,
     get_cache_db_path,
-    get_sqlite_conn,
+    get_kline_cached,
     is_bse_or_hk,
     is_etf_ticker,
     ticker_to_thscode,
@@ -43,7 +41,7 @@ from scripts.universe_filter import consume_universe
 
 def process_ticker(
     ticker: str,
-    conn: sqlite3.Connection,
+    db_path: Path | str,
     metadata: dict,
     st_set: set[str],
     skip_pe: bool = False,
@@ -58,8 +56,10 @@ def process_ticker(
     ----------
     ticker : str
         标准化股票键（sh.600519 / sz.000858 / hk.00700）
-    conn : sqlite3.Connection
-        K 线缓存数据库连接
+    db_path : Path | str
+        K 线缓存数据库路径。K 线经 :func:`scripts._utils.kline_share.get_kline_cached`
+        读取（模块级 RLock 缓存 + 未命中时 worker 自建连接），避免多线程
+        共享单连接触发 SQLite ``bad parameter or other API misuse``。
     metadata : dict
         本地元数据（PE/名称/行业/ST 标记）
     st_set : set[str]
@@ -81,22 +81,10 @@ def process_ticker(
     if is_bse_or_hk(ticker) and not is_hk:
         return None
 
-    # 查询 K 线数据
-    cur = conn.execute(
-        "SELECT data FROM kline_cache WHERE ticker = ? ORDER BY created DESC LIMIT 1",
-        (ticker,),
-    )
-    row = cur.fetchone()
-    if not row or not row[0]:
-        return None
-
-    try:
-        df = pickle.loads(row[0])
-    except Exception as e:
-        logger.warning(f"⚠️  读取 {ticker} 缓存失败: {e}")
-        return None
-
-    if not isinstance(df, pd.DataFrame) or df.empty:
+    # 查询 K 线数据（线程安全：get_kline_cached 内部 RLock 保护缓存，
+    # 未命中时自建连接读取并立即关闭，不与其他 worker 共享连接）
+    df = get_kline_cached(ticker, str(db_path))
+    if df is None or df.empty:
         return None
 
     # 转换为标准格式
@@ -220,7 +208,6 @@ def run_lite(
         通过筛选的股票列表（已按 PE 升序排列）
     """
     db_path = get_cache_db_path()
-    conn = get_sqlite_conn(db_path)
 
     from scripts._utils import load_metadata_index
 
@@ -242,7 +229,7 @@ def run_lite(
 
     with ThreadPoolExecutor(max_workers=20) as executor:
         futures = {
-            executor.submit(process_ticker, t, conn, metadata, st_set, skip_pe): t
+            executor.submit(process_ticker, t, db_path, metadata, st_set, skip_pe): t
             for t in all_tickers
         }
         for i, future in enumerate(as_completed(futures), 1):
@@ -257,8 +244,6 @@ def run_lite(
                 logger.debug(f"{ticker} 处理异常: {e}")
             if i % 500 == 0:
                 logger.info(f"已处理 {i}/{len(all_tickers)} 只...")
-
-    conn.close()
 
     # ── 港股 PE 补充：从腾讯行情 API 批量获取港股 PE_TTM ──
     # 港股没有本地 metadata PE 数据，需要从腾讯 qt.gtimg.cn/q=hk{code} 获取
