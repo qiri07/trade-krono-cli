@@ -494,8 +494,8 @@ def evaluate_ticker(
     if not reasons and rules.enable_industry_screen:
         camp = _classify_industry_camp(metrics.industry)
         metrics.industry_camp = camp
-        # 已知行业外的归入“未知”，按稳定盈利套筛选
-        if camp in ("stable", None):
+        # 未知行业（camp is None）不做行业财务细筛，避免误剔除
+        if camp == "stable":
             reasons.extend(_eval_stable_screen(metrics, rules))
         elif camp == "cycle":
             reasons.extend(_eval_cycle_screen(metrics, rules))
