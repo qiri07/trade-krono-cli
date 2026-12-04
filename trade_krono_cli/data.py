@@ -15,7 +15,7 @@ from datetime import datetime, timedelta
 import pandas as pd
 from loguru import logger
 
-from trade_krono_cli.cache import get_cache
+from trade_krono_cli.cache import Cache, get_cache
 from trade_krono_cli.config import get_settings
 from trade_krono_cli.data_providers import get_data_factory
 from trade_krono_cli.security import validate_date, validate_ticker
@@ -66,33 +66,11 @@ def fetch_kline(
         kline_data = factory.fetch_kline(ticker, start_date, end_date, frequency, adjustflag)
         if kline_data is not None and not kline_data.is_empty:
             out = kline_data.to_dataframe()
-            # 写缓存（永久）
-            from trade_krono_cli.cache import _KLINE_HISTORICAL_TTL
-
-            cache.set_kline(
-                ticker,
-                start_date,
-                end_date,
-                frequency,
-                out,
-                ttl=_KLINE_HISTORICAL_TTL,
-                adjustflag=adjustflag,
+            source_name = getattr(kline_data, "source", "factory")
+            logger.debug(f"✅ K 线就绪（via {source_name}）: {ticker} 共 {len(out)} 行")
+            return _persist_kline_with_validation(
+                cache, out, ticker, start_date, end_date, frequency, adjustflag
             )
-            logger.debug(
-                f"✅ K 线就绪（via {kline_data.source if hasattr(kline_data, 'source') else 'factory'}）: {ticker} 共 {len(out)} 行",
-            )
-            # ── 数据校验 ────────────────────────────────────────────────
-            try:
-                validation = validate_kline_complete(out, ticker)
-                for w in validation.warnings:
-                    logger.warning(w)
-                for err_msg in validation.errors:
-                    logger.error(err_msg)
-                if not validation.is_valid:
-                    logger.warning(f"⚠️  {ticker} K 线校验未通过，但继续处理")
-            except Exception as validation_err:
-                logger.debug(f"K 线校验异常 {ticker}: {validation_err}")
-            return out
     except Exception as e:
         logger.warning(f"Factory K 线拉取失败 {ticker}: {str(e)[:150]}，回退 baostock 直调")
 
@@ -113,7 +91,22 @@ def fetch_kline(
         logger.warning(f"BaostockProvider K 线拉取失败 {ticker}: {str(e)[:150]}")
         return pd.DataFrame()
 
-    # 写缓存：永久缓存
+    logger.debug(f"✅ K 线就绪（baostock provider）: {ticker} 共 {len(out)} 行")
+    return _persist_kline_with_validation(
+        cache, out, ticker, start_date, end_date, frequency, adjustflag
+    )
+
+
+def _persist_kline_with_validation(
+    cache: Cache,
+    out: pd.DataFrame,
+    ticker: str,
+    start_date: str,
+    end_date: str,
+    frequency: str,
+    adjustflag: str,
+) -> pd.DataFrame:
+    """将 K 线写入永久缓存并做完整性校验（供 fetch_kline 两条拉取路径复用）。"""
     from trade_krono_cli.cache import _KLINE_HISTORICAL_TTL
 
     cache.set_kline(
@@ -125,8 +118,6 @@ def fetch_kline(
         ttl=_KLINE_HISTORICAL_TTL,
         adjustflag=adjustflag,
     )
-    logger.debug(f"✅ K 线就绪（baostock provider）: {ticker} 共 {len(out)} 行")
-    # ── 数据校验 ─────────────────────────────────────────────────
     try:
         validation = validate_kline_complete(out, ticker)
         for w in validation.warnings:
