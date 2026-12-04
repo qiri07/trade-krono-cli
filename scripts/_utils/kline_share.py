@@ -6,15 +6,19 @@
 逐只读取日线的场景。
 
 缓存策略：
-  - 模块级 dict 缓存，key 为归一化后的 ticker（如 sh.600519）
+  - 模块级 OrderedDict LRU 缓存，key 为归一化后的 ticker（如 sh.600519）
   - 首次读取时从 kline_cache 表取最新一条记录，反序列化后缓存
   - 后续请求直接命中内存，无需再访问 SQLite
+  - 缓存超过 _MAX_CACHE_SIZE 时剔除最久未使用的条目；超过 _CACHE_TTL_SECONDS
+    未访问的条目视为过期并重新从 SQLite 加载
   - 提供 clear_cache() 供测试/重置使用
 """
 
 from __future__ import annotations
 
 import sqlite3
+import time
+from collections import OrderedDict
 from io import BytesIO
 from pathlib import Path
 from threading import RLock
@@ -24,15 +28,33 @@ import pandas as pd
 from scripts._utils.ticker import normalize_ticker_key
 from scripts._utils.universe import get_sqlite_conn
 
-# 模块级缓存：{normalized_ticker: DataFrame}
-_cache: dict[str, pd.DataFrame] = {}
+# 模块级缓存：{normalized_ticker: (cache_time, DataFrame)}
+# OrderedDict 保持插入/访问顺序，用于 LRU 剔除
+_cache: OrderedDict[str, tuple[float, pd.DataFrame]] = OrderedDict()
 _lock = RLock()
+
+# 缓存上限：最多缓存 200 只股票的日线，超出时剔除最久未使用条目
+_MAX_CACHE_SIZE = 200
+# 缓存 TTL：1 小时后条目过期，重新从 SQLite 加载
+_CACHE_TTL_SECONDS = 3600.0
 
 
 def clear_cache() -> None:
     """清空进程内 K 线缓存（测试/重置用）。"""
     with _lock:
         _cache.clear()
+
+
+def _evict_expired_and_lru() -> None:
+    """剔除过期条目，并在缓存超过上限时剔除最久未使用条目（须在锁保护下调用）。"""
+    now = time.time()
+    # 先剔除过期条目
+    expired = [k for k, (ts, _) in _cache.items() if now - ts > _CACHE_TTL_SECONDS]
+    for k in expired:
+        del _cache[k]
+    # 再按 LRU 剔除至上限以内
+    while len(_cache) > _MAX_CACHE_SIZE:
+        _cache.popitem(last=False)
 
 
 def get_kline_cached(
@@ -62,13 +84,25 @@ def get_kline_cached(
         无数据时返回 None。
     """
     norm = normalize_ticker_key(ticker)
+    now = time.time()
     with _lock:
         if norm in _cache:
-            df = _cache[norm]
+            cached_ts, df = _cache[norm]
+            # TTL 过期则视为未命中，重新从 SQLite 加载
+            if now - cached_ts > _CACHE_TTL_SECONDS:
+                del _cache[norm]
+                df = _load_from_sqlite(norm, db_path)
+                if df is not None:
+                    _cache[norm] = (now, df)
+            else:
+                # 命中：移动到尾部（最近使用），刷新时间戳
+                _cache.move_to_end(norm)
+                _cache[norm] = (now, df)
         else:
             df = _load_from_sqlite(norm, db_path)
             if df is not None:
-                _cache[norm] = df
+                _cache[norm] = (now, df)
+                _evict_expired_and_lru()
 
     if df is None or df.empty:
         return None
