@@ -102,9 +102,6 @@ def _run_sync(
         return
 
     # ── 并发拉取 ─────────────────────────────────────────────────────────────
-    total = len(tickers)
-    workers = min(workers, total)
-    success_count = 0
 
     # 动态健康检查共享状态
     _health_state: dict = {
