@@ -15,7 +15,7 @@ from __future__ import annotations
 import threading
 
 from trade_krono_cli.cache.base import KLINE_HISTORICAL_TTL, Cache, _validate_table_name
-from trade_krono_cli.cache.financial import FinancialCache
+from trade_krono_cli.cache.financial import INDUSTRY_TTL, FinancialCache
 from trade_krono_cli.cache.kline import KlineCache
 from trade_krono_cli.cache.kronos import KronosCache
 from trade_krono_cli.cache.queries import CacheQueries
@@ -35,6 +35,7 @@ __all__ = (
     "KLINE_HISTORICAL_TTL",
     "_KLINE_HISTORICAL_TTL",
     "_KLINE_RECENT_TTL",
+    "INDUSTRY_TTL",
     "_validate_table_name",
     "get_cache",
     "clear_cache_singleton",

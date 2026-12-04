@@ -84,3 +84,24 @@ def _ensure_bs_login() -> None:
         raise RuntimeError(msg)
     _bs_logged_in = True
     logger.info("✅ baostock 登录成功")
+
+
+def query_stock_industry(code: str) -> str | None:
+    """通过 baostock 查询证监会行业代码（如 J66货币金融服务）。
+
+    会自动确保 baostock 已导入并登录。返回行业代码字符串，失败返回 None。
+    """
+    _ensure_bs_login()
+    try:
+        rs = _bs.query_stock_industry(code=code)  # type: ignore[union-attr]
+        if rs.error_code != "0":
+            logger.debug(f"baostock 行业查询失败 {code}: {rs.error_msg}")
+            return None
+        rows = []
+        while rs.next():
+            rows.append(rs.get_row_data())
+        # 行: [日期, 代码, 名称, 行业代码(如 J66货币金融服务), 分类来源]
+        return rows[0][3] if rows and len(rows[0]) > 3 else None
+    except Exception as exc:  # noqa: BLE001
+        logger.debug(f"{code} 行业查询异常: {exc}")
+        return None

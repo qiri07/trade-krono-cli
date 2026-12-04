@@ -18,6 +18,7 @@ uv run trade-krono-cli run --tickers "600519,000858" --date 2026-08-11  # 一键
 uv run trade-krono-cli ta --tickers "600519"                            # 仅分析
 uv run trade-krono-cli kronos --tickers "600519"                        # 仅预测
 uv run trade-krono-cli sync-whitelist                          # 仅同步白名单股票
+uv run python scripts/whitelist_alert.py                       # 白名单异常监控与告警（金融股跳过资产负债率）
 uv run trade-krono-cli a-stock-screen --all                    # A股硬过滤（全部缓存股票）
 uv run python scripts/launch_signal_scan.py                    # 大行情启动信号扫描
 uv run python scripts/intraday_scan.py                         # 盘中技术信号扫描
@@ -83,6 +84,7 @@ outputs/            # 运行结果：缓存、报告、日志（部分已 gitign
 - **回测引擎**（`trade_krono_cli/backtest_engine.py`、`backtest_legacy.py`）：向量化回测 + Walk-Forward 优化；经典 EvalRecord 回测引擎（`BacktestEngine`，返回 `eval_data.BacktestResult`）保留供预测评估使用
 - **巴菲特筛选**（`tests/buffett_screen_parallel.py`）：基本面六闸门选股
 - **飞书推送**（`scripts/feishu_cli.py`）：统一通知入口，支持多种消息模板与多频道
+- **白名单告警**（`scripts/whitelist_alert.py`）：白名单异常监控与告警，按申万一级行业分流，金融股（证监会行业 J 类 J66/J67/J68/J69）整条移出「资产负债率 > 80%」规则，该条仅对非金融股生效。行业数据下沉到财务缓存阶段顺带写入 financial_cache，白名单分析时优先读缓存、缺失再调 baostock 并回写。
 - **回顾分析**（`scripts/review_monthly_screen.py`）：近1月上榜次数 Top 10 回顾，加 Top 10 每只股票近1月涨幅统计及新上榜 Top 5，结果推送飞书；依赖 `combined` 产出的 `combined_intersection_YYYYMMDD.json`
 - **共享数据导出**（`scripts/export_shared_data.py`）：将缓存数据导出为 CSV / Parquet / HDF5 / qlib / vnpy 等多种格式
 - **共享工具层**（`scripts/_utils/`）：`kline_share` 进程内日线复用缓存（`get_kline_cached`/`preload_klines`，模块级 RLock 缓存，避免同一只股票日线在一轮流程中重复从 SQLite 读取）；`valuation_snapshot` 公共 PE/估值快照缓存（`fetch_pe_snapshot`，持久化 TTL 1 日，同花顺 Fuyao 回退），避免各选股脚本重复 curl 同花顺；`universe` 统一股票池过滤引擎，并新增 `consume_universe` 入口与 `TRADING_KRONO_UNIVERSE_FILE` 环境变量（P2-1，下游步骤消费 `universe` step 产出的股票池快照，不再各自重复调用 `apply_universe_filter`）。

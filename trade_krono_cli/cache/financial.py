@@ -21,6 +21,9 @@ if TYPE_CHECKING:
 # 季度 TTL：90 天（秒），财报季度更新，日频无意义
 _QUARTER_TTL = 90 * 86400
 
+# 行业字段与财务缓存共享同一 TTL（90 天），行业分类（证监会行业代码）变动频率极低
+INDUSTRY_TTL = _QUARTER_TTL
+
 
 class FinancialCache:
     """财务指标缓存操作集。"""
