@@ -34,6 +34,7 @@ import argparse
 import json
 import os
 import sys
+import threading
 import time
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -152,6 +153,7 @@ def _get_name(ticker: str) -> str:
 
 # ── 行业分类（申万一级行业分流）─────────────────────────────────────────
 _industry_cache: dict[str, str | None] = {}
+_industry_lock = threading.Lock()
 
 
 def _write_industry_to_cache(ticker: str, industry_code: str) -> None:
@@ -189,16 +191,23 @@ def _get_industry_code(ticker: str) -> str | None:
     """查询行业代码。缓存缺失时调 baostock 并回写财务缓存。
 
     带进程级缓存，避免同一轮流程中重复网络查询。
+    带线程锁，避免多线程并发时重复调用 baostock 或写入竞态。
     返回如 "J66"、"J67"、"J68"、"J69" 等，缺失返回 None。
     """
-    if ticker in _industry_cache:
-        return _industry_cache[ticker]
+    with _industry_lock:
+        if ticker in _industry_cache:
+            return _industry_cache[ticker]
 
-    # 缓存缺失，调 baostock（复用 bs_session 的登录与限速管理）
+    # 缓存缺失，调 baostock（复用 bs_session 的登录与限速管理）。
+    # 网络 IO 不持锁，避免阻塞其他线程。
     code = query_stock_industry(ticker)
-    if code:
-        _write_industry_to_cache(ticker, code)
-    _industry_cache[ticker] = code
+
+    with _industry_lock:
+        # 双重检查：另一线程可能在此期间已写入缓存
+        if ticker not in _industry_cache:
+            if code:
+                _write_industry_to_cache(ticker, code)
+            _industry_cache[ticker] = code
     return code
 
 
@@ -722,7 +731,6 @@ def main() -> None:
 
     # 输出报告
     report = build_report(results)
-    print(report)
     logger.info(report)
 
     # 推送飞书
