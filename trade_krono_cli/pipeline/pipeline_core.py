@@ -265,12 +265,23 @@ class QuantPipeline:
             min_completeness = getattr(cfg, "kline_min_completeness", 0.85)
             for tk, df in list(kline_data.items()):
                 if df is None or len(df) == 0:
-                    abnormal_flags_map[tk] = AbnormalityFlag(
-                        ticker=tk,
-                        flags=[StockAbnormality.DATA_INSUFFICIENT],
-                        severity=0.5,
-                        reason="K 线数据为空",
-                    )
+                    existing = abnormal_flags_map.get(tk)
+                    if existing is not None and StockAbnormality.DATA_INSUFFICIENT not in existing.flags:
+                        # 合并：保留已有标记（如 DELISTED），追加 DATA_INSUFFICIENT
+                        new_flags = [*existing.flags, StockAbnormality.DATA_INSUFFICIENT]
+                        abnormal_flags_map[tk] = AbnormalityFlag(
+                            ticker=tk,
+                            flags=new_flags,
+                            severity=max(existing.severity, 0.5),
+                            reason=existing.reason or "K 线数据为空",
+                        )
+                    elif existing is None:
+                        abnormal_flags_map[tk] = AbnormalityFlag(
+                            ticker=tk,
+                            flags=[StockAbnormality.DATA_INSUFFICIENT],
+                            severity=0.5,
+                            reason="K 线数据为空",
+                        )
                     logger.warning(f"⚠️  {tk} K 线数据为空，标记为 DATA_INSUFFICIENT")
                     continue
                 passed, reason = check_kline_completeness(df, tk, min_completeness)
