@@ -182,7 +182,8 @@ def _load_kline_to_date(
     复用 scripts._utils.kline_share.get_kline_cached 的进程内缓存，
     避免逐只重复的 SQLite 查询与 pickle 反序列化。
     """
-    df = get_kline_cached(ticker, str(db_path), date_str)
+    db_path_str = str(db_path) if db_path is not None else None
+    df = get_kline_cached(ticker, db_path_str, date_str)
     if df is None or df.empty:
         return None
     # 清洗复权口径混入：停牌占位符 + 整段后复权价都会制造假历史高低点，
