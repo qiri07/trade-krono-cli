@@ -104,7 +104,12 @@ class TestCacheQueriesStatsEdgeCases:
         c = Cache(db_path=tmp_path / "multi.db")
         qc = CacheQueries(c)
         result = qc.stats()
-        assert set(result.keys()) == {"cache_kline_cache", "cache_ta_cache", "cache_kronos_cache"}
+        assert set(result.keys()) == {
+            "cache_kline_cache",
+            "cache_ta_cache",
+            "cache_kronos_cache",
+            "cache_financial_cache",
+        }
 
 
 class TestCacheQueriesClearAllIdempotent:

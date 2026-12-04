@@ -16,7 +16,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 # Whitelist of allowed cache table names
-CACHE_TABLES: frozenset[str] = frozenset({"kline_cache", "ta_cache", "kronos_cache"})
+CACHE_TABLES: frozenset[str] = frozenset({"kline_cache", "ta_cache", "kronos_cache", "financial_cache"})
 
 # K 线 TTL 常量
 KLINE_HISTORICAL_TTL = 0.0  # 永久（所有历史数据只追加不失效）
