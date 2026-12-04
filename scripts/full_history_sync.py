@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import os
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -26,7 +27,8 @@ from trade_krono_cli.data_providers.factory import get_data_factory
 START_DATE = "2020-01-01"
 END_DATE = "2026-10-07"
 BATCH_SIZE = 100
-WORKERS = 16
+WORKERS = int(os.getenv("FULL_SYNC_WORKERS", "1"))  # 串行执行，避免 API 限流；可通过环境变量调高
+BATCH_DELAY = float(os.getenv("FULL_SYNC_BATCH_DELAY", "1.0"))  # 批次间隔（秒），进一步降低 API 压力
 FETCH_TIMEOUT = 20
 
 _load_env()
@@ -128,11 +130,33 @@ def _fetch_full_range(factory, ticker: str, provider_chain: list[str]) -> tuple[
     return result_container[0] if result_container else (ticker, 0, "UNKNOWN")
 
 
+def _filter_a_share_tickers(tickers: list[str]) -> list[str]:
+    """过滤出沪深 A 股个股（剔除 ETF/北交所/港股/LOF 等）。
+
+    全量同步优先保证 A 股个股数据完整；ETF/北交所/港股数据量大且
+    选股流程对它们依赖低，可后续单独补。
+    """
+    from scripts._utils.ticker import is_bse_or_hk, is_etf_ticker
+
+    return [
+        t for t in tickers
+        if not is_bse_or_hk(t) and not is_etf_ticker(t)
+    ]
+
+
 def main() -> None:
     logger.info(f"🚀 启动全量历史数据同步（{START_DATE} ~ {END_DATE}）")
 
     all_tickers = _get_all_tickers()
-    logger.info(f"📋 共 {len(all_tickers)} 只 A 股")
+    logger.info(f"📋 缓存中共 {len(all_tickers)} 只证券")
+
+    a_share_tickers = _filter_a_share_tickers(all_tickers)
+    logger.info(
+        f"🎯 A 股个股（剔除 ETF/北交所/港股）: {len(a_share_tickers)} 只，"
+        f"跳过 {len(all_tickers) - len(a_share_tickers)} 只"
+    )
+
+    all_tickers = a_share_tickers
 
     factory = get_data_factory()
 
@@ -164,6 +188,9 @@ def main() -> None:
                         )
                 else:
                     failed.append((ticker, provider_name))
+
+        if BATCH_DELAY > 0:
+            time.sleep(BATCH_DELAY)
 
     elapsed = time.time() - start_time
     logger.info(f"\n{'=' * 60}")
