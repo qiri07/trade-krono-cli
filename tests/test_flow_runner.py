@@ -466,7 +466,7 @@ class TestCheckpointStaleCleanup:
         monkeypatch.setattr(
             fr,
             "resolve_enabled_steps",
-            lambda **k: [s for s in fr.STEPS if s.name in ("sync",)],
+            lambda **k: [s for s in fr.STEPS if s.name in ("sync", "check", "backup")],
         )
 
         assert fr.cmd_run(step=None, all_steps=True, resume=False) == 0
@@ -484,12 +484,14 @@ class TestCheckpointStaleCleanup:
             return 0
 
         monkeypatch.setattr(fr, "run_step", _fake_run_step)
-        monkeypatch.setattr(fr, "load_checkpoint", lambda: {"check": "success", "sync": "success"})
+        monkeypatch.setattr(
+            fr, "load_checkpoint", lambda: {"check": "success", "sync": "success", "backup": "success"}
+        )
         monkeypatch.setattr(fr, "save_checkpoint", lambda s: saved.update(s))
         monkeypatch.setattr(
             fr,
             "resolve_enabled_steps",
-            lambda **k: [s for s in fr.STEPS if s.name in ("check", "sync")],
+            lambda **k: [s for s in fr.STEPS if s.name in ("check", "sync", "backup")],
         )
 
         fr.cmd_run(step=None, all_steps=True, resume=False)
@@ -559,12 +561,43 @@ class TestUnifiedBackup:
         monkeypatch.setattr(
             fr,
             "resolve_enabled_steps",
+            lambda **k: [s for s in fr.STEPS if s.name in ("sync", "sync_etf", "check", "backup", "kline_repair")],
+        )
+
+        assert fr.cmd_run(step=None, all_steps=True, force=True) == 0
+        # backup 在计划内 → sync/sync_etf 自动追加 --no-backup（一轮只备一次）
+        assert seen["sync"][-1] == "--no-backup"
+        assert seen["sync_etf"][-1] == "--no-backup"
+
+    def test_run_all_without_backup_in_plan_dependent_skipped(self, monkeypatch) -> None:
+        """backup 不在计划内时，其下游 step 因前置缺失被跳过，不注入 --no-backup。"""
+        seen: dict[str, list[str]] = {}
+        skipped: list[str] = []
+
+        def _fake_run_step(step, dry_run: bool = False) -> int:
+            seen[step.name] = list(step.command)
+            return 0
+
+        def _fake_save(statuses: dict[str, str]) -> None:
+            for name, status in statuses.items():
+                if status == "skipped":
+                    skipped.append(name)
+
+        monkeypatch.setattr(fr, "run_step", _fake_run_step)
+        monkeypatch.setattr(fr, "save_checkpoint", _fake_save)
+        # 只启用 sync 和 sync_etf，不启用它们的前置 check/backup/kline_repair
+        monkeypatch.setattr(
+            fr,
+            "resolve_enabled_steps",
             lambda **k: [s for s in fr.STEPS if s.name in ("sync", "sync_etf")],
         )
 
         assert fr.cmd_run(step=None, all_steps=True, force=True) == 0
-        assert "--no-backup" not in seen["sync"]
-        assert "--no-backup" not in seen["sync_etf"]
+        # sync/sync_etf 应被跳过（前置不可用），不注入 --no-backup
+        assert "sync" in skipped
+        assert "sync_etf" in skipped
+        assert "sync" not in seen
+        assert "sync_etf" not in seen
 
     def test_resume_with_backup_already_succeeded_still_suppresses(self, monkeypatch) -> None:
         seen: dict[str, list[str]] = {}
@@ -575,11 +608,11 @@ class TestUnifiedBackup:
 
         monkeypatch.setattr(fr, "run_step", _fake_run_step)
         monkeypatch.setattr(fr, "save_checkpoint", lambda s: None)
-        monkeypatch.setattr(fr, "load_checkpoint", lambda: {"backup": "success"})
+        monkeypatch.setattr(fr, "load_checkpoint", lambda: {"backup": "success", "check": "success"})
         monkeypatch.setattr(
             fr,
             "resolve_enabled_steps",
-            lambda **k: [s for s in fr.STEPS if s.name in ("sync",)],
+            lambda **k: [s for s in fr.STEPS if s.name in ("sync", "check")],
         )
 
         assert fr.cmd_run(step=None, all_steps=True, resume=True) == 0

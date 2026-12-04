@@ -193,6 +193,7 @@ def resolve_enabled_steps(
     enable_set = set(enable or [])
     disable_set = set(disable or [])
 
+    step_names = {s.name for s in STEPS}
     selected: dict[str, Step] = {}
     for s in STEPS:
         if s.name in disable_set:
@@ -200,7 +201,9 @@ def resolve_enabled_steps(
         if s.enabled_by_default or s.name in enable_set:
             selected[s.name] = s
 
-    # 拓扑排序：按 depends_on 保证前置 step 先跑
+    # 拓扑排序：按 depends_on 保证前置 step 先跑。
+    # 若某前置 step 被 --disable（存在于 STEPS 但不在 selected 中），其下游 step
+    # 不应被放入执行序，避免在缺失前置数据的情况下运行。
     order: list[Step] = []
     placed: set[str] = set()
     remaining = dict(selected)
@@ -208,7 +211,7 @@ def resolve_enabled_steps(
         progressed = False
         for name in list(remaining.keys()):
             deps = remaining[name].depends_on
-            if all(d in placed or d not in selected for d in deps):
+            if all(d in placed or d not in step_names for d in deps):
                 order.append(remaining[name])
                 placed.add(name)
                 del remaining[name]
@@ -379,24 +382,42 @@ def cmd_run(
                     skipped_set.add(s.name)
                 runnable = [s for s in layer if s.name not in SELECTION_STEP_NAMES]
                 if not runnable:
+                    if not dry_run:
+                        save_checkpoint(statuses)
                     continue
             else:
-                # 过滤掉依赖已失败或已跳过 step 的 step（避免基于缺失/脏数据推导后续结论）
+                # 过滤掉依赖已失败、已跳过或已--disable step 的 step（避免基于缺失/脏数据推导后续结论）。
+                # resume 模式下，若依赖已在 checkpoint 中标记 success，视为可用。
+                step_names = {s.name for s in STEPS}
                 runnable = [
                     s
                     for s in layer
                     if not any(
-                        d in failed_set or d in skipped_set for d in s.depends_on
+                        d in failed_set
+                        or d in skipped_set
+                        or (
+                            d in step_names
+                            and d not in enabled_names
+                            and statuses.get(d) != "success"
+                        )
+                        for d in s.depends_on
                     )
                 ]
                 skipped_in_layer = [s for s in layer if s not in runnable]
                 for s in skipped_in_layer:
-                    print(
-                        f"  ⏭️  跳过 [{s.name}]：前置 step 不可用（{sorted(d for d in s.depends_on if d in failed_set or d in skipped_set)}）"
+                    blocked = sorted(
+                        d
+                        for d in s.depends_on
+                        if d in failed_set
+                        or d in skipped_set
+                        or (d in step_names and d not in enabled_names and statuses.get(d) != "success")
                     )
+                    print(f"  ⏭️  跳过 [{s.name}]：前置 step 不可用（{blocked}）")
                     statuses[s.name] = "skipped"
                     skipped_set.add(s.name)
                 if not runnable:
+                    if not dry_run:
+                        save_checkpoint(statuses)
                     continue
 
             print(
@@ -460,7 +481,20 @@ def cmd_run(
         # 跨轮脏读修复：单步 checkpoint 无法知道"本轮启用集合"，但可确保
         # 当前 step 本身的状态被更新；其他 step 状态沿用（属于合理累积）。
         statuses = load_checkpoint()
-        statuses[step] = "success" if rc == 0 else "failed"
+        if rc == 0:
+            statuses[step] = "success"
+            # 单步成功时，清除其下游依赖步骤的陈旧失败状态（允许重跑）：
+            # 若之前某下游步骤因此步骤失败而标记为 failed，现此步骤已成功，
+            # 下游步骤应有机会在下次 --all 或 --step 中重新执行。
+            dependents = [s.name for s in STEPS if step in s.depends_on]
+            for dep_name in dependents:
+                if statuses.get(dep_name) == "failed":
+                    del statuses[dep_name]
+                    print(
+                        f"  🧹 已清除下游依赖 [{dep_name}] 的陈旧失败状态（前置步骤 {step} 已成功）"
+                    )
+        else:
+            statuses[step] = "failed"
         save_checkpoint(statuses)
     return rc
 
