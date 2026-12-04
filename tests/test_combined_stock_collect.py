@@ -10,6 +10,7 @@ import pytest
 if TYPE_CHECKING:
     from pathlib import Path
 
+from scripts import combined_stock_collect as csc
 from scripts.combined_stock_collect import (
     _codes_from_double_ma,
     _codes_from_json_array,
@@ -217,3 +218,45 @@ class TestCollectSourceSets:
     def test_missing_files_record_zero(self, tmp_path: Path) -> None:
         source_sets = collect_source_sets("2026-11-11", results_dir=tmp_path, czsc_dir=tmp_path)
         assert all(codes == set() for codes in source_sets.values())
+
+
+class TestNormalizeCode:
+    """_normalize_code：统一带前缀 ticker，剔除北交所 / 非法代码。"""
+
+    @pytest.mark.parametrize(
+        ("raw", "expected"),
+        [
+            ("600519", "sh.600519"),
+            ("000858", "sz.000858"),
+            ("sz.002911", "sz.002911"),
+            ("sh.588000", "sh.588000"),
+            ("507", None),
+            ("", None),
+        ],
+    )
+    def test_normalize(self, raw: str, expected: str | None) -> None:
+        """裸代码补前缀；已带前缀保持；非法长度返回 None。"""
+        assert csc._normalize_code(raw) == expected
+
+    def test_bse_returns_none(self) -> None:
+        """北交所代码（920 开头）应剔除。"""
+        assert csc._normalize_code("920001") is None
+        assert csc._normalize_code("bj.920001") is None
+
+
+class TestNormalizeSourceSets:
+    """normalize_source_sets：合并裸代码 / 带前缀两种写法。"""
+
+    def test_merges_prefix_and_bare_variants(self) -> None:
+        """sh.600519 与 600519 应合并为同一只股票。"""
+        source_sets = {
+            "whitelist": {"600519"},
+            "intraday": {"sh.600519"},
+        }
+        normalized = csc.normalize_source_sets(source_sets)
+        assert normalized == {"whitelist": {"sh.600519"}, "intraday": {"sh.600519"}}
+
+    def test_drops_bse(self) -> None:
+        """北交所代码在归一化阶段剔除。"""
+        normalized = csc.normalize_source_sets({"whitelist": {"920001", "600519"}})
+        assert normalized == {"whitelist": {"sh.600519"}}

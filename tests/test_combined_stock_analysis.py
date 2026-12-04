@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import json
+import sys
 from typing import TYPE_CHECKING
 from unittest.mock import MagicMock, patch
 
@@ -426,7 +427,7 @@ class TestAnalyzeCandidates:
 
         assert len(analyzed) == 3
         assert all(c.analysis is not None for c in analyzed)
-        assert all(c.analysis["status"] == "ok" for c in analyzed)
+        assert all(c.analysis is not None and c.analysis["status"] == "ok" for c in analyzed)
 
     def test_max_analyze_caps_parallel_targets(self) -> None:
         """max_analyze 截断候选数，仅前 N 只进入分析。"""
@@ -520,6 +521,7 @@ class TestMainFlagWiring:
                         backtest=0,
                         backtest_days=90,
                         backtest_horizon=5,
+                        replay=False,
                         a_stock_screen=1,
                     ),
                     autospec=False,
@@ -580,6 +582,7 @@ class TestMainFlagWiring:
                 backtest=1,
                 backtest_days=90,
                 backtest_horizon=5,
+                replay=False,
                 a_stock_screen=1,
             )
             with (
@@ -954,6 +957,144 @@ class TestBuildEvalRecords:
         prices = {"2026-11-10": 10.0}  # 缺 2026-11-15 出场价
         records = self._run(jobs, ta_by_job, prices)
         assert records == []
+
+
+class TestLoadAnalyzedDetails:
+    """明细 JSON 解析（双键索引 + Kronos / 回测还原）。"""
+
+    def _write(self, tmp_path: Path) -> Path:
+        """写出 1 只含 kronos + backtest 的 analyzed 明细。"""
+        payload = {
+            "date": "2026-11-11",
+            "min_sources": 3,
+            "analyzed": [
+                {
+                    "code": "002911",
+                    "hit_count": 6,
+                    "sources": ["resonance", "czsc_bi_ma"],
+                    "name": "佛燃能源",
+                    "trend": "强势上涨📈",
+                    "ma_signal": "多头排列✅",
+                    "vol_signal": "正常",
+                    "score": 85.0,
+                    "pe_ttm": 15.6,
+                    "pb": 4.07,
+                    "valuation_score": 82.9,
+                    "valuation_conclusion": "低估",
+                    "kronos": {
+                        "direction": "UP",
+                        "expected_change_pct": 3.2,
+                        "confidence_low": -1.0,
+                        "confidence_high": 7.0,
+                        "horizon": 5,
+                    },
+                    "backtest": {
+                        "total_return_pct": 9.9,
+                        "sharpe_ratio": 1.5,
+                        "max_drawdown_pct": -5.0,
+                        "win_rate_pct": 55.0,
+                        "n_trades": 4,
+                        "n_signals": 10,
+                        "horizon_days": 5,
+                        "window_days": 90,
+                        "available": True,
+                    },
+                }
+            ],
+        }
+        path = tmp_path / "combined_intersection_20261111.json"
+        path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        return path
+
+    def test_dual_key_index_with_views(self, tmp_path: Path) -> None:
+        """裸代码与带前缀 ticker 双键可查，视图数据完整。"""
+        details = csa.load_analyzed_details(self._write(tmp_path), "2026-11-11")
+        cand = details["sz.002911"]
+        assert details["002911"] is cand
+        assert cand.tech.name == "佛燃能源"
+        assert cand.fund.pe_ttm == pytest.approx(15.6)
+        assert cand.kronos_view.direction == "UP"
+        assert cand.backtest is not None and cand.backtest.available
+
+    def test_missing_file_returns_empty(self, tmp_path: Path) -> None:
+        """明细文件缺失时返回空字典，不抛异常。"""
+        assert csa.load_analyzed_details(tmp_path / "none.json", "2026-11-11") == {}
+
+
+class TestMainReplay:
+    """--replay：基于已有汇总生成卡片并可选推送，不跑共振/技术/AI/Kronos/回测。"""
+
+    def test_no_push_writes_card(self, tmp_path: Path) -> None:
+        """--push 0 只写卡片文件，不调用飞书推送。"""
+        source_sets = {
+            "whitelist": {"600519", "000858"},
+            "resonance": {"600519"},
+            "multi_head": {"600519"},
+        }
+        out = tmp_path / "card.txt"
+        argv = [
+            "combined_stock_analysis.py",
+            "--date",
+            "2026-11-11",
+            "--replay",
+            "--min-sources",
+            "3",
+            "--push",
+            "0",
+            "--out",
+            str(out),
+            "--detail-json",
+            str(tmp_path / "missing.json"),
+        ]
+        with (
+            patch.object(csa, "collect_source_sets", return_value=source_sets),
+            patch.object(csa, "push_feishu") as mock_push,
+            patch.object(sys, "argv", argv),
+        ):
+            csa.main()
+        assert mock_push.called is False
+        text = out.read_text(encoding="utf-8")
+        assert "命中 ≥3 条线共 1 只" in text
+        assert "sh.600519" in text
+
+    def test_push_called_by_default(self, tmp_path: Path) -> None:
+        """默认推送一次汇总卡片。"""
+        argv = [
+            "combined_stock_analysis.py",
+            "--date",
+            "2026-11-11",
+            "--replay",
+            "--out",
+            str(tmp_path / "card.txt"),
+            "--detail-json",
+            str(tmp_path / "missing.json"),
+        ]
+        with (
+            patch.object(
+                csa,
+                "collect_source_sets",
+                return_value={"whitelist": {"600519"}, "resonance": {"600519"}},
+            ),
+            patch.object(csa, "push_feishu", return_value=True) as mock_push,
+            patch.object(sys, "argv", argv),
+        ):
+            csa.main()
+        assert mock_push.call_count == 1
+        assert mock_push.call_args.args[0] == "text"
+
+
+class TestDetailFallback:
+    """analyzed_map 缺失时前 10 名不应崩溃（只显示名称 + 交集次数）。"""
+
+    def test_card_without_details(self) -> None:
+        """无明细映射时卡片仍含每条候选行。"""
+        cands = [
+            StockCandidate(code="sh.600519", hit_count=5, sources=["whitelist"])
+        ]
+        card = _build_combined_card(
+            cands, "2026-11-11", {"whitelist": {"sh.600519"}}
+        )
+        assert "sh.600519" in card
 
 
 if __name__ == "__main__":

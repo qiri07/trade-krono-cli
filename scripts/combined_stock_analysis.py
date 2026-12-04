@@ -33,12 +33,19 @@ from scripts.combined_stock_cards import (
     _llm_view,
     _push_per_stock,
 )
-from scripts.combined_stock_collect import collect_source_sets
-from scripts.combined_stock_models import StockCandidate
+from scripts.combined_stock_collect import (
+    _SOURCE_LABELS,
+    _normalize_code,
+    collect_source_sets,
+    normalize_source_sets,
+)
+from scripts.combined_stock_intersect import build_intersection
+from scripts.combined_stock_models import BacktestView, StockCandidate
 from scripts.daily_analysis import ai_verify
 from scripts.feishu_utils import push_feishu
 from trade_krono_cli.cli_commands.core import _load_env
 from trade_krono_cli.config import get_settings
+from trade_krono_cli.domain import KronosForecastResult
 from trade_krono_cli.factor_clusters import (
     build_resonance_result,
     filter_by_resonance,
@@ -66,6 +73,122 @@ def _serialize_risk_alert(alert: object) -> dict[str, object]:
         "value": getattr(alert, "value", None),
         "threshold": getattr(alert, "threshold", None),
     }
+
+
+def _as_float(payload: dict[str, object], key: str) -> float | None:
+    """从 payload 取 float 字段（非数字视为 None）。"""
+    value = payload.get(key)
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return float(value)
+
+
+def _as_int(payload: dict[str, object], key: str, default: int = 0) -> int:
+    """从 payload 取 int 字段（非数字返回默认值）。"""
+    value = payload.get(key)
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return default
+    return int(value)
+
+
+def _kronos_from_payload(
+    payload: object, ticker: str, date_str: str
+) -> KronosForecastResult | None:
+    """从落盘 JSON 的 kronos 段还原 KronosForecastResult（无数据返回 None）。"""
+    if not isinstance(payload, dict):
+        return None
+    direction = payload.get("direction")
+    expected = _as_float(payload, "expected_change_pct")
+    if not direction and expected is None:
+        return None
+    band = {
+        "low": _as_float(payload, "confidence_low"),
+        "high": _as_float(payload, "confidence_high"),
+    }
+    return KronosForecastResult(
+        ticker=ticker,
+        eval_date=date_str,
+        horizon=_as_int(payload, "horizon"),
+        last_close=_as_float(payload, "last_close"),
+        predicted_close_final=_as_float(payload, "predicted_close"),
+        expected_change_pct=expected,
+        direction=str(direction) if direction else None,
+        volatility_proxy=_as_float(payload, "volatility_proxy"),
+        confidence_band=band,
+    )
+
+
+def _backtest_from_payload(payload: object) -> BacktestView | None:
+    """从落盘 JSON 的 backtest 段还原 BacktestView（无数据返回 None）。"""
+    if not isinstance(payload, dict) or not payload.get("available"):
+        return None
+    return BacktestView(
+        total_return_pct=_as_float(payload, "total_return_pct"),
+        sharpe_ratio=_as_float(payload, "sharpe_ratio"),
+        max_drawdown_pct=_as_float(payload, "max_drawdown_pct"),
+        win_rate_pct=_as_float(payload, "win_rate_pct"),
+        n_trades=_as_int(payload, "n_trades"),
+        n_signals=_as_int(payload, "n_signals"),
+        horizon_days=_as_int(payload, "horizon_days"),
+        window_days=_as_int(payload, "window_days"),
+        available=True,
+    )
+
+
+def load_analyzed_details(
+    path: Path, date_str: str
+) -> dict[str, StockCandidate]:
+    """读取 combined_intersection JSON 中的 analyzed 明细，供卡片前 10 名展示。
+
+    Args:
+        path: ``outputs/results/combined_intersection_<YYYYMMDD>.json``。
+        date_str: 日期字符串（YYYY-MM-DD），用于还原 Kronos 结果。
+
+    Returns:
+        ``{裸代码 与 带前缀 ticker: StockCandidate}`` 双键索引；文件缺失返回空字典。
+    """
+    if not path.exists():
+        logger.warning(f"⚠️ 明细文件缺失：{path}，前 10 名仅显示名称与交集次数")
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError) as e:
+        logger.warning(f"⚠️ 明细文件解析失败：{path}，{e}")
+        return {}
+
+    analyzed = data.get("analyzed", []) if isinstance(data, dict) else []
+    details: dict[str, StockCandidate] = {}
+    for item in analyzed:
+        if not isinstance(item, dict):
+            continue
+        code = str(item.get("code") or "").strip()
+        if not code:
+            continue
+        sources = [str(s) for s in item.get("sources") or []]
+        cand = StockCandidate(
+            code=code,
+            hit_count=_as_int(item, "hit_count"),
+            sources=sources,
+            analysis={
+                "name": str(item.get("name") or ""),
+                "trend": str(item.get("trend") or ""),
+                "ma_signal": str(item.get("ma_signal") or ""),
+                "vol_signal": str(item.get("vol_signal") or ""),
+                "score": item.get("score", 0),
+                "pe_ttm": item.get("pe_ttm"),
+                "pb": item.get("pb"),
+                "valuation_score": item.get("valuation_score"),
+                "valuation_conclusion": str(item.get("valuation_conclusion") or ""),
+            },
+        )
+        cand.kronos = _kronos_from_payload(item.get("kronos"), code, date_str)
+        cand.backtest = _backtest_from_payload(item.get("backtest"))
+        details[code] = cand
+        prefixed = _normalize_code(code)
+        if prefixed is not None:
+            details.setdefault(prefixed, cand)
+    logger.info(f"📄 已加载明细：{len(analyzed)} 只（{path.name}）")
+    return details
 
 
 def _build_candidate_entry(c: StockCandidate) -> dict[str, object]:
@@ -241,6 +364,21 @@ def main() -> None:
         default=0,
         help="严格模式：依赖文件缺失时直接失败（1=是，0=仅告警，默认 0）",
     )
+    parser.add_argument(
+        "--replay",
+        action="store_true",
+        help="仅重放已有汇总：收集来源集合 → 交集 → 卡片，不跑共振/技术/AI/Kronos/回测/研究库",
+    )
+    parser.add_argument(
+        "--out",
+        default=None,
+        help="卡片文本输出路径（仅 --replay 生效；默认 outputs/results/combined_report_<YYYYMMDD>.txt）",
+    )
+    parser.add_argument(
+        "--detail-json",
+        default=None,
+        help="analyzed 明细 JSON 路径（仅 --replay 生效；默认 outputs/results/combined_intersection_<YYYYMMDD>.json）",
+    )
     args = parser.parse_args()
 
     _load_env()
@@ -250,6 +388,52 @@ def main() -> None:
         f"🔗 综合选股多因子共振分析启动  日期={args.date}  min_score={args.min_score}  min_clusters={args.min_clusters}"
     )
     logger.info("=" * 60)
+
+    # ── 重放模式：基于已有汇总明细生成卡片并推送，不跑共振/技术/AI/Kronos/回测/研究库 ──
+    if args.replay:
+        dc = args.date.replace("-", "")
+        results_dir = Path(get_settings().results_dir)
+        source_sets = normalize_source_sets(collect_source_sets(args.date))
+        detail_path = (
+            Path(args.detail_json)
+            if args.detail_json
+            else results_dir / f"combined_intersection_{dc}.json"
+        )
+        logger.info(
+            "各选股线命中数量："
+            + " ".join(
+                f"{_SOURCE_LABELS.get(k, k)}={len(v)}" for k, v in source_sets.items()
+            )
+        )
+        replay_cands = build_intersection(source_sets, args.min_sources)
+        logger.info(f"命中 ≥{args.min_sources} 条选股线的股票：{len(replay_cands)} 只")
+        detail_path = results_dir / f"combined_intersection_{dc}.json"
+        details = load_analyzed_details(detail_path, args.date)
+        card = _build_combined_card(
+            replay_cands,
+            args.date,
+            source_sets,
+            total=len(replay_cands),
+            min_sources=args.min_sources,
+            analyzed_map=details,
+        )
+        out_path = Path(args.out or str(results_dir / f"combined_report_{dc}.txt"))
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(card, encoding="utf-8")
+        logger.info(f"💾 卡片已保存：{out_path}")
+        if args.push:
+            ok = push_feishu(
+                "text",
+                content=card,
+                title=f"🔗 {args.date} 多线共振综合选股（重放）",
+            )
+            logger.info(f"{'✅' if ok else '❌'} 飞书汇总推送{'成功' if ok else '失败'}")
+        else:
+            logger.info("已跳过飞书推送（--push 0）")
+        logger.info("=" * 60)
+        logger.info(f"综合选股重放完成：{len(replay_cands)} 只")
+        logger.info("=" * 60)
+        return
 
     # ── Step 1: 识别市场状态 ─────────────────────────────────────
     market_state_result = identify_market_state()

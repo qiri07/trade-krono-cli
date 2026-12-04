@@ -419,3 +419,52 @@ def collect_source_sets(
         result["intraday"] = set()
 
     return result
+
+
+def _normalize_code(raw: str) -> str | None:
+    """把 6 位代码或带前缀 ticker 归一化为带前缀 ticker（北交所返回 None）。
+
+    Args:
+        raw: ``600519`` / ``sh.600519`` / ``bj.920001`` 等任一写法。
+
+    Returns:
+        归一化后的 ticker（如 ``sh.600519``）；空值或北交所返回 ``None``。
+    """
+    text = raw.strip()
+    if not text:
+        return None
+    if "." in text:
+        prefix, _, code = text.partition(".")
+        prefix = prefix.lower()
+    else:
+        prefix, code = "", text
+    code = code.strip()
+    if len(code) != 6 or not code.isdigit():
+        return None
+    if prefix == "bj" or is_bse_code(code):
+        return None
+    if prefix in {"sh", "sz", "hk"}:
+        return f"{prefix}.{code}"
+    return normalize_ticker_key(code)
+
+
+def normalize_source_sets(
+    source_sets: dict[str, set[str]],
+) -> dict[str, set[str]]:
+    """把各选股线代码集合统一为带前缀 ticker，并剔除北交所 / 非法代码。
+
+    Args:
+        source_sets: 原始 ``{来源键: 代码集合}``（可能混用裸代码与带前缀写法）。
+
+    Returns:
+        归一化后的来源集合，同一来源内已去重。
+    """
+    normalized: dict[str, set[str]] = {}
+    for source, codes in source_sets.items():
+        bucket: set[str] = set()
+        for raw in codes:
+            ticker = _normalize_code(raw)
+            if ticker is not None:
+                bucket.add(ticker)
+        normalized[source] = bucket
+    return normalized
