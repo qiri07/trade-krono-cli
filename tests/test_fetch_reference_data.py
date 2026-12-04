@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import json
+import sys
 from unittest.mock import MagicMock, patch
+
+import pandas as pd
 
 import scripts.fetch_reference_data as frd
 from scripts.fetch_reference_data import (
@@ -426,3 +429,59 @@ class TestCalcDividendYieldsBatch:
         # 不 raise，即使 tickers 里有 results 中不存在的 key
         _calc_dividend_yields_batch(results, ["sh.600519"])
         assert results == {}
+
+
+# ── _enrich_metadata_serial ──────────────────────────────────────────────────
+
+
+class TestEnrichMetadataSerial:
+    """_enrich_metadata_serial — 串行补全行业/总市值/上市日期。"""
+
+    @staticmethod
+    def _make_info_df(items: list[tuple[str, object]]) -> pd.DataFrame:
+        return pd.DataFrame(items, columns=["item", "value"])
+
+    def test_success_merges_detail_over_base(self, monkeypatch) -> None:
+        """成功时 detail 覆盖 base，is_st 由 name 推导。"""
+        fake_ak = MagicMock()
+        fake_ak.stock_individual_info_em.return_value = self._make_info_df(
+            [("行业", "酒、饮料和精制茶制造业"), ("总市值", 2.1e12), ("上市时间", "2001-08-27")]
+        )
+        monkeypatch.setitem(sys.modules, "akshare", fake_ak)
+        monkeypatch.setattr(frd.time, "sleep", lambda _s: None)  # 跳过限流等待
+
+        base: dict[str, dict] = {
+            "sh.600519": {"ticker": "sh.600519", "name": "贵州茅台", "pe_ttm": 21.0}
+        }
+        result = frd._enrich_metadata_serial(base)
+
+        meta = result["sh.600519"]
+        assert meta["industry"] == "酒、饮料和精制茶制造业"
+        assert meta["market_cap"] == 2.1e12
+        assert meta["ipo_date"] == "2001-08-27"
+        assert meta["pe_ttm"] == 21.0  # base 字段保留
+        assert meta["is_st"] is False
+
+    def test_failure_preserves_base_fields(self, monkeypatch) -> None:
+        """失败时不强制置 None：base 已有字段保留，is_st 仍由 name 推导。"""
+        fake_ak = MagicMock()
+        fake_ak.stock_individual_info_em.return_value = None  # 模拟接口失败
+        monkeypatch.setitem(sys.modules, "akshare", fake_ak)
+        monkeypatch.setattr(frd.time, "sleep", lambda _s: None)
+
+        base: dict[str, dict] = {
+            "sh.600519": {
+                "ticker": "sh.600519",
+                "name": "*ST 某某",
+                "pe_ttm": 21.0,
+                "industry": "J66货币金融服务",  # base 自带行业（未来场景）
+                "ipo_date": "2010-01-01",
+            }
+        }
+        result = frd._enrich_metadata_serial(base)
+
+        meta = result["sh.600519"]
+        assert meta["industry"] == "J66货币金融服务"  # 不被 None 覆盖
+        assert meta["ipo_date"] == "2010-01-01"
+        assert meta["pe_ttm"] == 21.0
+        assert meta["is_st"] is True  # ST 标记仍推导

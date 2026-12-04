@@ -284,13 +284,10 @@ def _enrich_metadata_serial(base_meta: dict[str, _StockMetadata]) -> dict[str, _
             merged["is_st"] = any(kw in name for kw in ("ST", "*ST", "退市"))
             enriched[ticker] = merged
         else:
-            enriched[ticker] = {
-                **base,
-                "industry": None,
-                "market_cap": None,
-                "ipo_date": None,
-                "is_st": any(kw in base.get("name", "") for kw in ("ST", "*ST", "退市")),
-            }
+            # 失败时不强制置 None：保留 base 中已有字段（未来 base 若带行业/市值/上市日期则不覆盖）
+            merged = cast("_StockMetadata", {**base})
+            merged["is_st"] = any(kw in base.get("name", "") for kw in ("ST", "*ST", "退市"))
+            enriched[ticker] = merged
             failed += 1
         completed += 1
         if completed % 500 == 0 or completed == total:
