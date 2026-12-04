@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import sys
+from unittest.mock import MagicMock
 
 import pandas as pd
 import pytest
@@ -330,3 +331,98 @@ def test_financial_workers_env_override(monkeypatch) -> None:
     assert uf._financial_workers() == 1  # 下限 1
     monkeypatch.setenv("UNIVERSE_FINANCIAL_WORKERS", "abc")
     assert uf._financial_workers() == 4  # 非法值回退默认
+
+
+# ── _fetch_one_financial 行业写入 ──────────────────────────────────────
+
+
+class _FakeFinancialCacheWithWrites:
+    """记录 set_financial 调用并返回预置缓存命中。"""
+
+    def __init__(self, hits: dict[str, dict] | None = None) -> None:
+        self._hits = hits or {}
+        self.set_calls: list[tuple[str, str, dict]] = []
+
+    def get_financial(self, ticker: str, date_str: str) -> dict | None:
+        return self._hits.get(ticker)
+
+    def set_financial(self, ticker: str, date_str: str, data: dict) -> None:
+        self.set_calls.append((ticker, date_str, dict(data)))
+
+
+def _make_empty_df() -> pd.DataFrame:
+    return pd.DataFrame()
+
+
+def _make_val_df() -> pd.DataFrame:
+    return pd.DataFrame([{"PE(TTM)": 15.0, "市净率": 2.0, "市现率": 5.0, "市销率": 3.0}])
+
+
+def _make_fin_df() -> pd.DataFrame:
+    return pd.DataFrame(
+        [
+            {
+                "资产负债率(%)": 45.0,
+                "净资产收益率(%)": 12.0,
+                "扣除非经常性损益后的净利润(元)": 1_000_000_000.0,
+                "每股经营性现金流(元):": 1.0,
+            }
+        ]
+    )
+
+
+def _make_div_df() -> pd.DataFrame:
+    return pd.DataFrame([{"分红公告日期": "2023-05-01"}])
+
+
+def test_fetch_one_financial_writes_industry_to_cache(
+    monkeypatch,
+) -> None:
+    """akshare 返回数据且 baostock 返回行业时，industry 被写入 data 并缓存。"""
+    import scripts.universe_filter as uf_mod
+
+    # akshare 未安装会导致直接返回 {}，需预置 fake akshare
+    fake_ak = MagicMock()
+    fake_ak.stock_value_em.return_value = _make_val_df()
+    fake_ak.stock_financial_analysis_indicator.return_value = _make_fin_df()
+    fake_ak.stock_history_dividend_detail.return_value = _make_div_df()
+    monkeypatch.setitem(sys.modules, "akshare", fake_ak)
+
+    cache = _FakeFinancialCacheWithWrites()
+
+    # mock query_stock_industry 返回金融行业代码
+    monkeypatch.setattr(uf_mod, "query_stock_industry", lambda code: "J66货币金融服务")
+
+    ticker, data = uf_mod._fetch_one_financial("sh.600036", "2026-12-03", cache=cache)
+
+    assert ticker == "sh.600036"
+    # industry 被写入返回的 data
+    assert data.get("industry") == "J66货币金融服务"
+    # 同一份 data（含 industry）写回持久化缓存
+    assert len(cache.set_calls) == 1
+    _, _, written_data = cache.set_calls[0]
+    assert written_data.get("industry") == "J66货币金融服务"
+
+
+def test_fetch_one_financial_no_industry_when_baostock_none(
+    monkeypatch,
+) -> None:
+    """baostock 返回 None 时，data 不含 industry，仍正常缓存其他指标。"""
+    import scripts.universe_filter as uf_mod
+
+    fake_ak = MagicMock()
+    fake_ak.stock_value_em.return_value = _make_val_df()
+    fake_ak.stock_financial_analysis_indicator.return_value = _make_fin_df()
+    fake_ak.stock_history_dividend_detail.return_value = _make_div_df()
+    monkeypatch.setitem(sys.modules, "akshare", fake_ak)
+
+    cache = _FakeFinancialCacheWithWrites()
+
+    monkeypatch.setattr(uf_mod, "query_stock_industry", lambda code: None)
+
+    ticker, data = uf_mod._fetch_one_financial("sh.600519", "2026-12-03", cache=cache)
+
+    assert ticker == "sh.600519"
+    assert "industry" not in data
+    assert data.get("pe_ttm") == 15.0
+    assert len(cache.set_calls) == 1

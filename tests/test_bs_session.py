@@ -7,6 +7,8 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from trade_krono_cli import bs_session
+
 
 class TestGetLimiter:
     """TokenBucket 限流器获取测试。"""
@@ -178,3 +180,82 @@ class TestEnsureBsLogin:
         assert bs_session._bs_logged_in is True
         # 双重检查锁定确保 login 只被调用一次
         assert mock_bs.login.call_count == 1
+
+
+class _FakeRecordSet:
+    """模拟 baostock 返回的 RecordSet。"""
+
+    def __init__(self, error_code: str, error_msg: str, rows: list[list[str]]) -> None:
+        self.error_code = error_code
+        self.error_msg = error_msg
+        self._rows = rows
+        self._idx = 0
+
+    def next(self) -> bool:
+        if self._idx < len(self._rows):
+            self._idx += 1
+            return True
+        return False
+
+    def get_row_data(self) -> list[str]:
+        return self._rows[self._idx - 1]
+
+
+class TestQueryStockIndustry:
+    """query_stock_industry：行业代码查询（证监会 J 类行业）。"""
+
+    def _mock_bs_success(self, monkeypatch, rows: list[list[str]]) -> None:
+        mock_bs = MagicMock()
+        mock_bs.query_stock_industry.return_value = _FakeRecordSet("0", "", rows)
+        monkeypatch.setattr(bs_session, "_bs", mock_bs)
+        monkeypatch.setattr(bs_session, "_HAS_BS", True)
+        monkeypatch.setattr(bs_session, "_bs_logged_in", True)
+
+    def test_returns_industry_code_index_3(self, monkeypatch) -> None:
+        """行数据索引 3 为行业代码（如 J66货币金融服务）。"""
+        from trade_krono_cli import bs_session
+
+        self._mock_bs_success(
+            monkeypatch,
+            [["2026-12-03", "sh.600036", "中国银行", "J66货币金融服务", "证监会行业分类"]],
+        )
+        code = bs_session.query_stock_industry("sh.600036")
+        assert code == "J66货币金融服务"
+
+    def test_error_code_nonzero_returns_none(self, monkeypatch) -> None:
+        """baostock 返回错误码时返回 None。"""
+        from trade_krono_cli import bs_session
+
+        mock_bs = MagicMock()
+        mock_bs.query_stock_industry.return_value = _FakeRecordSet("10001", "查询失败", [])
+        monkeypatch.setattr(bs_session, "_bs", mock_bs)
+        monkeypatch.setattr(bs_session, "_HAS_BS", True)
+        monkeypatch.setattr(bs_session, "_bs_logged_in", True)
+
+        assert bs_session.query_stock_industry("sh.600036") is None
+
+    def test_empty_rows_returns_none(self, monkeypatch) -> None:
+        """无行数据时返回 None。"""
+        from trade_krono_cli import bs_session
+
+        self._mock_bs_success(monkeypatch, [])
+        assert bs_session.query_stock_industry("sh.600036") is None
+
+    def test_short_row_returns_none(self, monkeypatch) -> None:
+        """行长度不足 4 列时返回 None（避免越界）。"""
+        from trade_krono_cli import bs_session
+
+        self._mock_bs_success(monkeypatch, [["2026-12-03", "sh.600036"]])
+        assert bs_session.query_stock_industry("sh.600036") is None
+
+    def test_exception_returns_none(self, monkeypatch) -> None:
+        """查询抛异常时返回 None，不向上抛出。"""
+        from trade_krono_cli import bs_session
+
+        mock_bs = MagicMock()
+        mock_bs.query_stock_industry.side_effect = RuntimeError("network down")
+        monkeypatch.setattr(bs_session, "_bs", mock_bs)
+        monkeypatch.setattr(bs_session, "_HAS_BS", True)
+        monkeypatch.setattr(bs_session, "_bs_logged_in", True)
+
+        assert bs_session.query_stock_industry("sh.600036") is None

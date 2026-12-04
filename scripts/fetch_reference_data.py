@@ -251,7 +251,7 @@ def _enrich_metadata_parallel(base_meta: dict[str, _StockMetadata]) -> dict[str,
 
     tickers = list(base_meta.keys())
     total = len(tickers)
-    logger.info(f"🔄 并行补全行业/总市值/上市日期: {total} 只，worker=20...")
+    logger.info(f"🔄 串行补全行业/总市值/上市日期: {total} 只，worker=1...")
 
     def _fetch_one(ticker: str) -> tuple[str, dict | None]:
         """获取单只股票的详细信息。"""
@@ -275,31 +275,29 @@ def _enrich_metadata_parallel(base_meta: dict[str, _StockMetadata]) -> dict[str,
     completed = 0
     failed = 0
 
-    with ThreadPoolExecutor(max_workers=20) as executor:
-        futures = {executor.submit(_fetch_one, t): t for t in tickers}
-        for fut in as_completed(futures):
-            ticker, detail = fut.result()
-            base = base_meta.get(ticker, {})
-            if detail:
-                # 合并基础字段 + 补全字段
-                merged = cast("_StockMetadata", {**base, **detail})
-                # 标记 ST（名称含 ST/*ST/退市）
-                name = base.get("name", "")
-                merged["is_st"] = any(kw in name for kw in ("ST", "*ST", "退市"))
-                enriched[ticker] = merged
-            else:
-                # 失败时保留基础字段，补全字段置 None
-                enriched[ticker] = {
-                    **base,
-                    "industry": None,
-                    "market_cap": None,
-                    "ipo_date": None,
-                    "is_st": any(kw in base.get("name", "") for kw in ("ST", "*ST", "退市")),
-                }
-                failed += 1
-            completed += 1
-            if completed % 500 == 0 or completed == total:
-                logger.info(f"  进度: {completed}/{total} (失败 {failed})")
+    import time
+
+    for ticker in tickers:
+        t, detail = _fetch_one(ticker)
+        base = base_meta.get(ticker, {})
+        if detail:
+            merged = cast("_StockMetadata", {**base, **detail})
+            name = base.get("name", "")
+            merged["is_st"] = any(kw in name for kw in ("ST", "*ST", "退市"))
+            enriched[ticker] = merged
+        else:
+            enriched[ticker] = {
+                **base,
+                "industry": None,
+                "market_cap": None,
+                "ipo_date": None,
+                "is_st": any(kw in base.get("name", "") for kw in ("ST", "*ST", "退市")),
+            }
+            failed += 1
+        completed += 1
+        if completed % 500 == 0 or completed == total:
+            logger.info(f"  进度: {completed}/{total} (失败 {failed})")
+        time.sleep(0.3)  # 串行限流：避免 API 限流
 
     return enriched
 
