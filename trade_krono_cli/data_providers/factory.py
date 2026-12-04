@@ -68,13 +68,6 @@ class DataProviderFactory(ProviderInstanceManager):
       - 维度拆分：K 线 / 行情 / 元数据可来自不同源
     """
 
-    # 支持的 Provider 名称 → 类映射（继承自 ProviderInstanceManager）
-    _PROVIDER_REGISTRY: dict[str, type[DataProvider]] = {}
-
-    # 进程级缓存（线程安全）（继承自 ProviderInstanceManager）
-    _instance_cache: dict[str, DataProvider] = {}
-    _cache_lock = threading.Lock()
-
     # 自适应优先级缓存：ticker_type → (ranked_chain, timestamp)
     _rank_cache: dict[str, tuple[list[str], float]] = {}
     _rank_lock = threading.Lock()
