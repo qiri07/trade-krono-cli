@@ -9,6 +9,8 @@
 
 from __future__ import annotations
 
+import sys
+
 import pandas as pd
 import pytest
 
@@ -271,3 +273,60 @@ def test_load_universe_tickers_returns_universe(monkeypatch) -> None:
         lambda *a, **k: {"date": "2026-11-20", "universe": ["sh.600519", "sz.000858"]},
     )
     assert load_universe_tickers("2026-11-20") == ["sh.600519", "sz.000858"]
+
+
+# ── 财务指标抓取（缓存优先 + 并发） ─────────────────────────────────────────
+
+
+class _FakeFinancialCache:
+    """最小财务缓存替身：记录读写，命中即返回预置数据。"""
+
+    def __init__(self, hits: dict[str, dict]) -> None:
+        self._hits = hits
+        self.set_calls: list[tuple[str, str, dict]] = []
+
+    def get_financial(self, ticker: str, date_str: str) -> dict | None:
+        return self._hits.get(ticker)
+
+    def set_financial(self, ticker: str, date_str: str, data: dict) -> None:
+        self.set_calls.append((ticker, date_str, data))
+
+
+def test_fetch_one_financial_cache_hit_skips_akshare(monkeypatch) -> None:
+    """缓存命中时直接返回，不触发 akshare import。"""
+    monkeypatch.delitem(sys.modules, "akshare", raising=False)
+    cache = _FakeFinancialCache({"sh.600519": {"pe_ttm": 15.0}})
+    ticker, data = uf._fetch_one_financial("sh.600519", "2026-12-03", cache=cache)
+    assert ticker == "sh.600519"
+    assert data == {"pe_ttm": 15.0}
+    assert "akshare" not in sys.modules
+
+
+def test_fetch_financial_metrics_empty() -> None:
+    assert uf._fetch_financial_metrics([], "2026-12-03") == {}
+
+
+def test_fetch_financial_metrics_serial_parallel_consistency(monkeypatch) -> None:
+    """串行与并发路径结果一致。"""
+    tickers = [f"sh.60000{i}" for i in range(8)]
+    expected = {t: {"pe_ttm": float(i)} for i, t in enumerate(tickers)}
+
+    def fake_one(ticker: str, date_str: str, cache: object = None) -> tuple[str, dict]:
+        return ticker, expected[ticker]
+
+    monkeypatch.setattr(uf, "_fetch_one_financial", fake_one)
+    serial = uf._fetch_financial_metrics(tickers, "2026-12-03", workers=1)
+    parallel = uf._fetch_financial_metrics(tickers, "2026-12-03", workers=4)
+    assert serial == parallel == expected
+
+
+def test_financial_workers_env_override(monkeypatch) -> None:
+    """并发度由 UNIVERSE_FINANCIAL_WORKERS 控制，非法值回退默认。"""
+    monkeypatch.setenv("UNIVERSE_FINANCIAL_WORKERS", "8")
+    assert uf._financial_workers() == 8
+    monkeypatch.setenv("UNIVERSE_FINANCIAL_WORKERS", "99")
+    assert uf._financial_workers() == 16  # 上限 16
+    monkeypatch.setenv("UNIVERSE_FINANCIAL_WORKERS", "0")
+    assert uf._financial_workers() == 1  # 下限 1
+    monkeypatch.setenv("UNIVERSE_FINANCIAL_WORKERS", "abc")
+    assert uf._financial_workers() == 4  # 非法值回退默认

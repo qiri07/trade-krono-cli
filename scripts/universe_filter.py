@@ -55,6 +55,7 @@ from scripts._utils import (
     market_key,
 )
 from scripts._utils.kline_share import get_kline_cached
+from trade_krono_cli.bs_session import query_stock_industry
 from trade_krono_cli.cache import get_cache
 from trade_krono_cli.kline_quality import repair_kline_df
 
@@ -535,109 +536,175 @@ def _fetch_quotes(tickers: list[str]) -> dict[str, Any]:
     return quotes
 
 
-def _fetch_financial_metrics(
-    tickers: list[str],
+def _financial_workers() -> int:
+    """财务抓取并发度：环境变量 UNIVERSE_FINANCIAL_WORKERS（默认 4，1-16）。"""
+    try:
+        n = int(os.getenv("UNIVERSE_FINANCIAL_WORKERS", "4"))
+    except ValueError:
+        n = 4
+    return max(1, min(n, 16))
+
+
+def _fetch_one_financial(
+    ticker: str,
     date_str: str,
-) -> dict[str, dict[str, Any]]:
-    """从 akshare 批量获取分行业筛选所需的估值与财务指标。
+    cache: Any = None,
+) -> tuple[str, dict[str, Any]]:
+    """抓取单只股票的财务指标（缓存优先，失败返回空字典）。
 
     每只股票最多三次 akshare 调用：
       - 估值历史（stock_value_em）：PE(TTM)/PB/PCF/PS 及其近5年历史分位
       - 财务分析（stock_financial_analysis_indicator）：ROE/资产负债率/扣非净利/经营现金流
       - 分红历史（stock_history_dividend_detail）：连续分红判断
 
-    先查持久化财务缓存（TTL 90 天），仅对缓存缺失的股票再现场调用 akshare，
-    获取结果写回缓存，避免一轮流程内对同一只股票重复抓取。
+    先查持久化财务缓存（TTL 90 天），命中则跳过 akshare 现场调用；
+    获取结果写回缓存。worker 内保留 0.2s 轻量限流。
+    """
+    if cache is None:
+        cache = get_cache()
+    # 先查持久化缓存，命中则跳过 akshare 现场调用
+    cached = cache.get_financial(ticker, date_str)
+    if cached:
+        return ticker, cached
 
-    全部失败时返回空字典，不阻断主流程。缺失字段在筛选时视为不通过。
+    try:
+        import akshare as ak  # noqa: PLC0415
+    except ImportError:
+        logger.debug("akshare 未安装，跳过财务指标获取")
+        return ticker, {}
+
+    bare = ticker.rsplit(".", maxsplit=1)[-1]
+    data: dict[str, Any] = {}
+    try:
+        # 估值历史：PE(TTM)/PB/PCF/PS，用于最新估值与近5年历史分位
+        try:
+            df_val = ak.stock_value_em(symbol=bare)
+            if df_val is not None and not df_val.empty:
+                row = df_val.iloc[-1]
+                data["pe_ttm"] = _safe_float(row.get("PE(TTM)"))
+                data["pb"] = _safe_float(row.get("市净率"))
+                data["pcf_ttm"] = _safe_float(row.get("市现率"))
+                data["ps_ttm"] = _safe_float(row.get("市销率"))
+                data["pe_percentile_5y"] = _percentile_of_history(
+                    df_val, "PE(TTM)"
+                )
+                data["pb_percentile_5y"] = _percentile_of_history(
+                    df_val, "市净率"
+                )
+        except Exception as exc:  # noqa: BLE001
+            logger.debug(f"{ticker} 估值指标获取失败: {exc}")
+
+        # 财务分析指标（多期）：ROE、资产负债率、扣非净利、经营现金流
+        try:
+            df_fin = ak.stock_financial_analysis_indicator(symbol=bare)
+            if df_fin is not None and not df_fin.empty:
+                latest = df_fin.iloc[-1]
+                data["debt_to_asset"] = _safe_float(
+                    latest.get("资产负债率(%)")
+                )
+                data["roe_median_5y_10y"] = _median_of_column(
+                    df_fin, "净资产收益率(%)"
+                )
+                data["net_profit_3y_all_positive"] = _n_periods_all_positive(
+                    df_fin, "扣除非经常性损益后的净利润(元)", n=3
+                )
+                data["operating_cashflow_3y_sum_positive"] = (
+                    _n_periods_sum_positive(
+                        df_fin, "每股经营性现金流(元)", n=3
+                    )
+                )
+        except Exception as exc:  # noqa: BLE001
+            logger.debug(f"{ticker} 财务指标获取失败: {exc}")
+
+        # 分红历史：是否连续 3 年分红
+        try:
+            df_div = ak.stock_history_dividend_detail(symbol=bare)
+            if df_div is not None and not df_div.empty:
+                data["dividend_3y_consecutive"] = _consecutive_dividend_years(
+                    df_div, n=3
+                )
+        except Exception as exc:  # noqa: BLE001
+            logger.debug(f"{ticker} 分红历史获取失败: {exc}")
+
+    except Exception as exc:  # noqa: BLE001
+        logger.debug(f"{ticker} 财务指标获取异常: {exc}")
+
+    if data:
+        # 行业代码：随财务数据一并缓存，供白名单告警等下游复用，避免重复调 baostock
+        try:
+            if "." in ticker:
+                bs_code = ticker
+            else:
+                bare_code = ticker
+                if bare_code.startswith("6"):
+                    bs_code = f"sh.{bare_code}"
+                elif bare_code.startswith(("0", "3")):
+                    bs_code = f"sz.{bare_code}"
+                elif bare_code.startswith(("4", "8")):
+                    bs_code = f"bj.{bare_code}"
+                else:
+                    bs_code = f"sh.{bare_code}"  # 兜底
+            industry = query_stock_industry(bs_code)
+            if industry:
+                data["industry"] = industry
+        except Exception as exc:  # noqa: BLE001
+            logger.debug(f"{ticker} 行业代码获取失败: {exc}")
+
+        # 写回持久化缓存，下轮流程直接命中，避免重复调 akshare
+        try:
+            cache.set_financial(ticker, date_str, data)
+        except Exception as exc:  # noqa: BLE001
+            logger.debug(f"{ticker} 财务缓存写入失败: {exc}")
+
+    # 轻量限流，避免对单只股票连续多接口调用触发限流
+    time.sleep(0.2)
+    return ticker, data
+
+
+def _fetch_financial_metrics(
+    tickers: list[str],
+    date_str: str,
+    *,
+    workers: int | None = None,
+) -> dict[str, dict[str, Any]]:
+    """从 akshare 批量获取分行业筛选所需的估值与财务指标（并发）。
+
+    每只股票最多三次 akshare 调用（详见 :func:`_fetch_one_financial`），
+    先查持久化财务缓存（TTL 90 天），仅对缓存缺失的股票现场调用 akshare，
+    获取结果写回缓存。
+
+    并发由 ``UNIVERSE_FINANCIAL_WORKERS``（默认 4）控制：每个 worker 内保留
+    0.2s 轻量限流，多 worker 并发推进，避免 5000+ 候选股串行抓取超出单步
+    超时。全部失败时返回空字典，不阻断主流程；缺失字段在筛选时视为不通过。
 
     Returns:
         {ticker: {field: value}} 映射，仅包含成功获取的字段。
     """
     if not tickers:
         return {}
-    try:
-        import akshare as ak  # noqa: PLC0415
-    except ImportError:
-        logger.debug("akshare 未安装，跳过财务指标获取")
-        return {}
 
+    n_workers = workers if workers is not None else _financial_workers()
     cache = get_cache()
-    result: dict[str, dict[str, Any]] = {}
-    for ticker in tickers:
-        # 先查持久化缓存，命中则跳过 akshare 现场调用
-        cached = cache.get_financial(ticker, date_str)
-        if cached:
-            result[ticker] = cached
-            continue
+    if n_workers <= 1:
+        result: dict[str, dict[str, Any]] = {}
+        for ticker in tickers:
+            key, data = _fetch_one_financial(ticker, date_str, cache=cache)
+            if data:
+                result[key] = data
+        return result
 
-        bare = ticker.rsplit(".", maxsplit=1)[-1]
-        data: dict[str, Any] = {}
-        try:
-            # 估值历史：PE(TTM)/PB/PCF/PS，用于最新估值与近5年历史分位
-            try:
-                df_val = ak.stock_value_em(symbol=bare)
-                if df_val is not None and not df_val.empty:
-                    row = df_val.iloc[-1]
-                    data["pe_ttm"] = _safe_float(row.get("PE(TTM)"))
-                    data["pb"] = _safe_float(row.get("市净率"))
-                    data["pcf_ttm"] = _safe_float(row.get("市现率"))
-                    data["ps_ttm"] = _safe_float(row.get("市销率"))
-                    data["pe_percentile_5y"] = _percentile_of_history(
-                        df_val, "PE(TTM)"
-                    )
-                    data["pb_percentile_5y"] = _percentile_of_history(
-                        df_val, "市净率"
-                    )
-            except Exception as exc:  # noqa: BLE001
-                logger.debug(f"{ticker} 估值指标获取失败: {exc}")
+    from concurrent.futures import ThreadPoolExecutor
 
-            # 财务分析指标（多期）：ROE、资产负债率、扣非净利、经营现金流
-            try:
-                df_fin = ak.stock_financial_analysis_indicator(symbol=bare)
-                if df_fin is not None and not df_fin.empty:
-                    latest = df_fin.iloc[-1]
-                    data["debt_to_asset"] = _safe_float(
-                        latest.get("资产负债率(%)")
-                    )
-                    data["roe_median_5y_10y"] = _median_of_column(
-                        df_fin, "净资产收益率(%)"
-                    )
-                    data["net_profit_3y_all_positive"] = _n_periods_all_positive(
-                        df_fin, "扣除非经常性损益后的净利润(元)", n=3
-                    )
-                    data["operating_cashflow_3y_sum_positive"] = (
-                        _n_periods_sum_positive(
-                            df_fin, "每股经营性现金流(元)", n=3
-                        )
-                    )
-            except Exception as exc:  # noqa: BLE001
-                logger.debug(f"{ticker} 财务指标获取失败: {exc}")
-
-            # 分红历史：是否连续 3 年分红
-            try:
-                df_div = ak.stock_history_dividend_detail(symbol=bare)
-                if df_div is not None and not df_div.empty:
-                    data["dividend_3y_consecutive"] = _consecutive_dividend_years(
-                        df_div, n=3
-                    )
-            except Exception as exc:  # noqa: BLE001
-                logger.debug(f"{ticker} 分红历史获取失败: {exc}")
-
-        except Exception as exc:  # noqa: BLE001
-            logger.debug(f"{ticker} 财务指标获取异常: {exc}")
-
-        if data:
-            result[ticker] = data
-            # 写回持久化缓存，下轮流程直接命中，避免重复调 akshare
-            try:
-                cache.set_financial(ticker, date_str, data)
-            except Exception as exc:  # noqa: BLE001
-                logger.debug(f"{ticker} 财务缓存写入失败: {exc}")
-
-        # 轻量限流，避免对单只股票连续多接口调用触发限流
-        time.sleep(0.2)
-
+    result = {}
+    with ThreadPoolExecutor(max_workers=n_workers) as executor:
+        futures = [
+            executor.submit(_fetch_one_financial, t, date_str, cache)
+            for t in tickers
+        ]
+        for future in futures:
+            key, data = future.result()
+            if data:
+                result[key] = data
     return result
 
 
