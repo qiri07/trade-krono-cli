@@ -395,6 +395,15 @@ def batch_valuations(
         if pending_batches:
             logger.debug(f"估值并行拉取完成：{len(pending_batches)} 批次")
 
+    # API 失败时回退到个股级缓存（val_<thscode>），避免全市场"无估值数据"
+    if cache:
+        val_cache = cache.get("valuations", {})
+        missing = [tc for tc in thscodes if tc not in result]
+        for tc in missing:
+            entry = val_cache.get(f"val_{tc}")
+            if entry is not None:
+                result[tc] = entry
+
     time.sleep(0.02)
     return result, new_entries
 
