@@ -263,7 +263,11 @@ def run_screen(
     elapsed = time.perf_counter() - t0
 
     hits = [r for r in results if r["matched"]]
-    out_csv = OUT_DIR / f"matched_{preset_name}_{datetime.now().strftime('%Y%m%d')}.csv"
+    # 结果文件按截面日期命名（asof），与下游 combined_stock_analysis.py
+    # 按 trading date 查找 matched_{preset}_{dc}.csv 的逻辑保持一致；
+    # asof 缺省时回退当天日期。
+    asof_dc = (asof or datetime.now().strftime("%Y-%m-%d")).replace("-", "")
+    out_csv = OUT_DIR / f"matched_{preset_name}_{asof_dc}.csv"
 
     # 批量解析命中股票的名称（复用 stock_name_cache.resolve_stock_names）
     hit_symbols = [r["symbol"] for r in hits]
