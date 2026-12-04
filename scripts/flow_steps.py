@@ -2,9 +2,10 @@
 """scripts.flow_steps — 流程 step 注册表（从 flow_runner.py 拆出）。
 
 职责：
-  · 定义全部 23 个流程 step（backup/check/sync/kline_repair/sync_etf/metadata/
+  · 定义全部 24 个流程 step（backup/check/sync/kline_repair/sync_etf/metadata/
     universe/buffett/resonance/multi_head/whitelist/double_ma/macd_ma/czsc/intraday/
-    sixdim/fivemust/sync_hk/metadata_hk/hk_screen/combined/export/export_obsidian）
+    sixdim/fivemust/sync_hk/metadata_hk/hk_screen/combined/export/export_obsidian/
+    review_monthly）
   · 依赖 env flag（PUSH_FLAG/NO_SYNC/SKIP_HK 等）决定 step 是否默认启用
   · 依赖 expected_trading_day() 动态计算今日日期
 

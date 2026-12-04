@@ -62,6 +62,39 @@ outputs/            # 运行结果：缓存、报告、日志（部分已 gitign
 6. **回顾分析**：近1月上榜次数 Top 10 回顾，加 Top 10 每只股票近1月涨幅统计及新上榜 Top 5，结果推送飞书（`review_monthly` step，依赖 `combined`）
 7. **共享数据导出**：将缓存数据导出为多种格式，供下游项目直接使用
 
+## 流水线 step 注册表（24 个）
+
+`trade-krono-cli run --all` 按拓扑顺序执行默认启用的 step；单步可用 `--step <name>`，`--enable`/`--disable` 显式控制；`--resume` 读取 `flow_checkpoint_YYYYMMDD.json` 断点续跑，单步成功后会清除下游依赖的陈旧失败状态，允许重跑。
+
+| step | 说明 | depends_on | 默认启用 | 超时(s) |
+|------|------|------------|----------|---------|
+| backup | 写入前数据备份（backup_cache.py；一轮流程只备一次，sync/sync_etf 自动追加 `--no-backup`） | — | 是 | 1800 |
+| check | 数据现状检查 + 补拉计划生成（check_data_status.py） | — | 是 | 3600 |
+| sync | K 线增量补拉，仅 A 股沪深（fill_missing_and_today.py --markets a） | check, backup | `NO_SYNC=0` | 7200 |
+| sync_etf | ETF K 线增量同步（etf_history_sync.py） | sync, kline_repair | 否（需 `--enable sync_etf`） | 7200 |
+| kline_repair | K 线复权污染修复（repair_kline_cache.py --apply） | sync | `NO_SYNC=0` | 3600 |
+| metadata | 参考数据 TTL 刷新（fetch_reference_data.py） | sync, kline_repair | `NO_SYNC=0` | 3600 |
+| universe | 统一前置股票池过滤（ST/北交所/ETF/次新/停牌/低价/低流动性/市值） | metadata | 是 | 7200 |
+| buffett | 巴菲特六闸门筛选（并行版，tests/buffett_screen_parallel.py） | universe | 是 | 5400 |
+| resonance | 三线共振扫描（multi_line_resonance.py） | universe | 是 | 7200 |
+| multi_head | 多头排列扫描（multi_scan.py） | universe | 是 | 7200 |
+| whitelist | 白名单分析 + AI 核实 + 飞书推送（scripts.daily_analysis） | universe, buffett | 是 | 3600 |
+| double_ma | 双均线金叉筛选（完整模式） | universe | 是 | 3600 |
+| macd_ma | MACD+均线筛选（macd_ma_screener.py） | universe | 是 | 3600 |
+| czsc | 缠论信号全市场扫描（DB 导出 parquet 后扫描并推送） | universe | 是 | 3600 |
+| intraday | 盘中技术信号扫描（不推送） | universe | 是 | 3600 |
+| sixdim | 六维选股（逻辑/估值/位置/趋势/股东人数/量价） | universe | 是 | 7200 |
+| fivemust | 五必筛选（a_stock_screen/cli.py --fivemust） | universe | 是 | 7200 |
+| sync_hk | 港股 K 线增量同步（full_hk_history_sync.py） | check, backup | 否（需 `--enable sync_hk`） | 7200 |
+| metadata_hk | 港股基本面元数据刷新（fetch_hk_metadata.py） | sync_hk | `SKIP_HK=0` | 7200 |
+| hk_screen | 港股每日筛选（hk_daily_screen.py，JSON 落盘 + 飞书推送） | sync_hk, metadata_hk | `SKIP_HK=0` | 1800 |
+| combined | 综合选股交集汇总（combined_stock_analysis.py，回测 + 飞书推送） | sync, buffett, resonance, multi_head, whitelist, double_ma, macd_ma, czsc, intraday, sixdim, fivemust | 是 | 10800 |
+| export | 共享数据导出（post_sync_export.sh，CSV/Parquet/HDF5/qlib/vnpy） | sync | `EXPORT=1` | 3600 |
+| export_obsidian | 每日结果导出到 Obsidian 知识库（export_obsidian_results.py） | combined | 是 | 600 |
+| review_monthly | 近 1 月上榜次数 Top 10 回顾 + 飞书推送（review_monthly_screen.py） | combined | 是 | 600 |
+
+步骤启用受环境变量控制：`NO_SYNC`（A 股/港股基础同步）、`SKIP_HK`（港股元数据与筛选）、`EXPORT`（共享导出）、`NO_PUSH`/`DRY_RUN`（飞书推送与干跑）。`czsc`/`hk_screen` 命令中通过 `expected_trading_day()` 传入 `--date`。
+
 ## 关键规则
 1. 所有命令使用 `uv run` 前缀，禁止裸 `python` / `pytest`
 2. 依赖仅通过 `uv add` 添加，禁止手动编辑依赖文件，禁止创建 `requirements.txt`
