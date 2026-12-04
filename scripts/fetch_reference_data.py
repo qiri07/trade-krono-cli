@@ -224,11 +224,11 @@ def _fetch_akshare_all_metadata() -> dict[str, _StockMetadata]:
 
         logger.info(f"✅ akshare 基础元数据映射完成: {len(base_meta)} 只")
 
-        # 2) 并行获取行业、总市值、上市日期（stock_individual_info_em）
-        # 仅对 base_meta 中的 ticker 并行补全
-        enriched = _enrich_metadata_parallel(base_meta)
+        # 2) 串行获取行业、总市值、上市日期（stock_individual_info_em）
+        # 仅对 base_meta 中的 ticker 串行补全（串行限流避免 API 限流）
+        enriched = _enrich_metadata_serial(base_meta)
 
-        logger.info(f"✅ akshare 元数据并行补全完成: {len(enriched)} 只")
+        logger.info(f"✅ akshare 元数据串行补全完成: {len(enriched)} 只")
         return enriched
 
     except Exception as e:
@@ -236,10 +236,10 @@ def _fetch_akshare_all_metadata() -> dict[str, _StockMetadata]:
         return _fetch_metadata_urllib()
 
 
-def _enrich_metadata_parallel(base_meta: dict[str, _StockMetadata]) -> dict[str, _StockMetadata]:
-    """并行调用 stock_individual_info_em 补全行业、总市值、上市日期。
+def _enrich_metadata_serial(base_meta: dict[str, _StockMetadata]) -> dict[str, _StockMetadata]:
+    """串行调用 stock_individual_info_em 补全行业、总市值、上市日期。
 
-    使用 ThreadPoolExecutor 并发，避免串行请求过慢。
+    串行 + 0.3s 限流，避免 API 限流（20 并发曾导致连接挂起）。
 
     Args:
         base_meta: {ticker: 基础元数据}
@@ -251,7 +251,7 @@ def _enrich_metadata_parallel(base_meta: dict[str, _StockMetadata]) -> dict[str,
 
     tickers = list(base_meta.keys())
     total = len(tickers)
-    logger.info(f"🔄 串行补全行业/总市值/上市日期: {total} 只，worker=1...")
+    logger.info(f"🔄 串行补全行业/总市值/上市日期: {total} 只（0.3s 限流）")
 
     def _fetch_one(ticker: str) -> tuple[str, dict | None]:
         """获取单只股票的详细信息。"""
@@ -274,8 +274,6 @@ def _enrich_metadata_parallel(base_meta: dict[str, _StockMetadata]) -> dict[str,
     enriched: dict[str, _StockMetadata] = {}
     completed = 0
     failed = 0
-
-    import time
 
     for ticker in tickers:
         t, detail = _fetch_one(ticker)
