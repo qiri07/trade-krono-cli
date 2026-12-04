@@ -276,7 +276,8 @@ def screen(
         }
         logic_detail = (
             f"ROE均值 {m.roe_avg:.1f}%（扣非 {m.roe_excl_avg:.1f}%），"
-            f"3年净利CAGR {m.profit_cagr:.1f}%，现金流/净利 {m.cfo_ratio:.2f}"
+            f"3年净利CAGR {m.profit_cagr:.1f}%，"
+            f"现金流/净利 {'N/A' if m.cfo_ratio is None else f'{m.cfo_ratio:.2f}'}"
         )
         item.notes = {
             "logic": logic_detail,
