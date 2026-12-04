@@ -132,18 +132,6 @@ class QuantPipeline:
         self.task_timeout = task_timeout
         self.deadline = deadline
 
-        logger.info(
-            f"🏭 QuantPipeline 就绪 | "
-            f"max_workers={max_workers} "
-            f"task_timeout={task_timeout} "
-            f"deadline={deadline} "
-            f"min_confidence={self.min_confidence} "
-            f"allowed_signals={self.allowed_signals} "
-            f"skip_kronos={skip_kronos} "
-            f"constraints={'enabled' if self.constraints_config.enable_limit_check else 'disabled'} "
-            f"sample_count={'(default)' if sample_count is None else sample_count}",
-        )
-
         # 构造 runner 实例，委托 session 管理资源
         from trade_krono_cli.retry_policy import RetryPolicy
 
@@ -459,7 +447,6 @@ class QuantPipeline:
         orchestrator = CommitteeOrchestrator(research)
         orchestrator.run(job_id, date, ta_results, kronos_results)
 
-    @staticmethod
     @staticmethod
     def _index_ta_raw_reports(research, job_id: str, ta_results: list, raw_paths: dict) -> None:
         """索引 TA 原始报告文件到 research database。"""
