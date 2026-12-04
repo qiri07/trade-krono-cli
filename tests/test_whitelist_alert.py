@@ -104,6 +104,32 @@ class TestLoadFinancialWithIndustry:
         assert fin["debt_to_asset"] == 89.9
         assert industry == "J66货币金融服务"
 
+    def test_expired_cache_still_returns_industry(self, tmp_path, monkeypatch):
+        """财务缓存已过期时，fin 为空但 industry 仍应被返回（避免重复调 baostock）。"""
+        from scripts import whitelist_alert
+
+        db_path = _make_conn(
+            tmp_path,
+            [
+                (
+                    "sh.600036",
+                    "2026-12-03",
+                    {
+                        "pe_ttm": 6.9,
+                        "pb": 0.9,
+                        "debt_to_asset": 89.9,
+                        "industry": "J66货币金融服务",
+                    },
+                )
+            ],
+            created=time.time() - 100 * 86400,  # 100天前，已超过 90 天 TTL
+        )
+        _patch_db(monkeypatch, whitelist_alert, db_path)
+
+        fin, industry = whitelist_alert._load_financial("sh.600036")
+        assert fin == {}  # 财务指标已过期，返回空
+        assert industry == "J66货币金融服务"  # 但行业代码仍应返回
+
     def test_returns_none_industry_when_missing(self, tmp_path, monkeypatch):
         from scripts import whitelist_alert
 
