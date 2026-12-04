@@ -322,21 +322,21 @@ class AkShareHKProvider(DataProvider):
             df = self._fetch_via_akshare_daily("00700", "qfq")
             if df is not None and not df.empty:
                 return True
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug(f"{self.name} 主源健康检查失败: {exc}")
         # 再试备用源
         try:
             df = self._fetch_via_sina_direct("00700")
             if df is not None and not df.empty:
                 return True
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug(f"{self.name} 备用源健康检查失败: {exc}")
         # 最后试腾讯
         try:
             df = self._fetch_via_tencent_minute("00700")
             if df is not None and not df.empty:
                 return True
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug(f"{self.name} 腾讯源健康检查失败: {exc}")
         logger.debug(f"{self.name} 所有数据源均不可用")
         return False

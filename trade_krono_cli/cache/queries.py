@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import pickle
 import subprocess
 from io import BytesIO
 from pathlib import Path
@@ -23,7 +24,7 @@ class CacheQueries:
         self._cache = cache
 
     def clear_all(self) -> int:
-        """清空所有缓存表（kline_cache / ta_cache / kronos_cache），返回删除的行数。"""
+        """清空所有缓存表（kline_cache / ta_cache / kronos_cache / financial_cache），返回删除的行数。"""
         count = 0
 
         def _clear(conn: sqlite3.Connection) -> None:
@@ -56,7 +57,20 @@ class CacheQueries:
         total = self._cache._query_one("SELECT COUNT(*) FROM kline_cache")[0]  # type: ignore[index]
 
         for i, (ticker, blob) in enumerate(rows, 1):
-            df = pd.read_pickle(BytesIO(blob))
+            try:
+                df = pd.read_pickle(BytesIO(blob))
+            except (
+                pickle.UnpicklingError,
+                EOFError,
+                AttributeError,
+                ImportError,
+                ModuleNotFoundError,
+                TypeError,
+                ValueError,
+                OSError,
+            ) as exc:
+                logger.error(f"❌ 缓存数据损坏，跳过 ticker={ticker}: {exc}")
+                continue
             df["instrument"] = ticker.replace(".", "").upper()
             rows_raw.append(df)
             if i % 1000 == 0:

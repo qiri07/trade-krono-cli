@@ -178,3 +178,49 @@ class TestCacheQueriesExportDailyPvDedup:
         result = qc.export_daily_pv(parquet_path)
         # 两个不同的 (start,end) 共 2 * 2 = 4 行
         assert result["rows"] == 4
+
+
+class TestCacheQueriesExportDailyPvCorruptPickle:
+    def _insert_kline(
+        self,
+        cache: Cache,
+        ticker: str,
+        data: bytes,
+    ) -> None:
+        conn = cache._conn
+        conn.execute(
+            "INSERT INTO kline_cache (ticker, start, end, freq, ttl, data, created) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (ticker, "2026-08-01", "2026-08-02", "d", 0.0, data, 0.0),
+        )
+        conn.commit()
+
+    def test_export_skips_corrupt_pickle_gracefully(
+        self, tmp_path: Path
+    ) -> None:
+        """损坏的 pickle 数据应被记录错误并跳过，不导致整个导出失败。"""
+        db_path = tmp_path / "corrupt.db"
+        c = Cache(db_path=db_path)
+        qc = CacheQueries(c)
+
+        # 一条有效数据 + 一条损坏数据
+        df = pd.DataFrame(
+            {
+                "timestamps": pd.to_datetime(["2026-08-01"]),
+                "open": [100.0],
+                "high": [102.0],
+                "low": [99.0],
+                "close": [101.0],
+                "volume": [1e6],
+            }
+        )
+        buf = BytesIO()
+        df.to_pickle(buf)
+        self._insert_kline(c, "sh.600519", buf.getvalue())
+        self._insert_kline(c, "sz.000001", b"this is not valid pickle data")
+
+        parquet_path = str(tmp_path / "corrupt_out.parquet")
+        result = qc.export_daily_pv(parquet_path)
+
+        assert result["rows"] == 1
+        assert result["stocks"] == 1
+        assert Path(parquet_path).exists()

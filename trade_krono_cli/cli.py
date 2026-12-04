@@ -103,8 +103,8 @@ def _graceful_shutdown(signum: int, frame: object) -> None:
         from trade_krono_cli.data_providers.factory import reset_data_factory
 
         reset_data_factory()
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.warning(f"⚠️  优雅退出时重置数据工厂失败: {exc}")
     sys.exit(0)
 
 
