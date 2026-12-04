@@ -24,6 +24,7 @@ uv run python scripts/launch_signal_scan.py                    # 大行情启动
 uv run python scripts/intraday_scan.py                         # 盘中技术信号扫描
 uv run python -m scripts.six_dim_screen                        # 六维选股
 uv run python scripts/combined_stock_analysis.py               # 多因子共振综合汇总
+uv run python scripts/combined_stock_analysis.py --replay      # 基于已有汇总重放生成卡片（不跑共振/技术/AI/Kronos/回测/研究库）
 uv run python scripts/combined_stock_markdown.py --date 2026-11-27  # 由汇总 JSON 生成 Markdown 报告
 uv run python scripts/buffett_daily.py                         # 巴菲特筛选+推送
 uv run python scripts/full_history_sync.py                     # 全量历史同步
