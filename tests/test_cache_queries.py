@@ -9,6 +9,7 @@ import pandas as pd
 import pytest
 
 from trade_krono_cli.cache.base import Cache
+from trade_krono_cli.cache.financial import FinancialCache
 from trade_krono_cli.cache.queries import CacheQueries
 from trade_krono_cli.cache.ta import TADataCache
 
@@ -45,6 +46,9 @@ def cache_with_data(tmp_path: Path) -> tuple[Cache, CacheQueries]:
     )
     conn.commit()
 
+    # 写入一条财务缓存数据，供 clear_all 断言
+    FinancialCache(c).set_financial("sh.600519", "2026-09-01", {"pe_ttm": 15.0})
+
     return c, qc
 
 
@@ -68,6 +72,7 @@ class TestCacheQueriesStats:
         assert result["cache_ta_cache"] == 0
         assert result["cache_kline_cache"] == 0
         assert result["cache_kronos_cache"] == 0
+        assert result["cache_financial_cache"] == 0
 
 
 class TestCacheQueriesClearAll:
@@ -83,6 +88,7 @@ class TestCacheQueriesClearAll:
         assert stats["cache_ta_cache"] == 0
         assert stats["cache_kline_cache"] == 0
         assert stats["cache_kronos_cache"] == 0
+        assert stats["cache_financial_cache"] == 0
 
     def test_clear_all_on_empty_cache(self, tmp_path: Path) -> None:
         db_path = tmp_path / "empty_cache.db"
