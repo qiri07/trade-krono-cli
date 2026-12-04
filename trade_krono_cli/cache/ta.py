@@ -4,7 +4,7 @@
   · version: 数据版本（用于条件更新）
   · trace_id: 请求追踪 ID（用于审计）
   · input_hash: 输入哈希（用于检测参数变化）
-  · conditional upsert: 只有当存储版本 <=  incoming 版本时才更新
+  · conditional upsert: 只有当存储版本 <= incoming 版本时才更新
 """
 
 from __future__ import annotations
@@ -12,19 +12,43 @@ from __future__ import annotations
 import json
 import time
 import uuid
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from loguru import logger
 
 if TYPE_CHECKING:
+    from sqlite3 import Connection
+
     from trade_krono_cli.cache.base import Cache
 
+from trade_krono_cli.cache.json_table import JsonCacheTable
 
-class TADataCache:
+
+class TADataCache(JsonCacheTable):
     """TA 分析结果缓存操作集（版本化）。"""
 
+    _table = "ta_cache"
+    _key_cols: tuple[str, ...] = (
+        "ticker",
+        "date",
+        "config_hash",
+        "prompt_ver",
+        "model_ver",
+    )
+    _log_name = "TA 缓存"
+
     def __init__(self, cache: Cache) -> None:
-        self._cache = cache
+        super().__init__(cache)
+
+    # ── 读：多取 version 列，并向结果注入 _cache_version / _cache_created ─
+
+    def _select_columns(self) -> str:
+        return "data, created, ttl, version"
+
+    def _enrich_result(self, result: dict[str, Any], row: tuple) -> dict[str, Any]:
+        result["_cache_version"] = row[3]
+        result["_cache_created"] = row[1]
+        return result
 
     def get_ta(
         self,
@@ -33,31 +57,23 @@ class TADataCache:
         config_hash: str = "",
         prompt_ver: str = "",
         model_ver: str = "",
-    ) -> dict | None:
-        row = self._cache._query_one(
-            "SELECT data, created, ttl, version FROM ta_cache "
-            "WHERE ticker=? AND date=? AND config_hash=? AND prompt_ver=? AND model_ver=?",
-            (ticker, date, config_hash, prompt_ver, model_ver),
+    ) -> dict[str, Any] | None:
+        """从缓存中获取指定股票的 TA 分析结果。"""
+        return self.get(  # type: ignore[no-any-return]
+            ticker=ticker,
+            date=date,
+            config_hash=config_hash,
+            prompt_ver=prompt_ver,
+            model_ver=model_ver,
         )
-        if row is None:
-            return None
-        data, created, ttl, version = row
-        if ttl < 0 or (ttl > 0 and time.time() - created > ttl):
-            return None
-        try:
-            result = json.loads(data)
-        except (json.JSONDecodeError, TypeError) as e:
-            logger.warning(f"⚠️ TA 缓存数据损坏，按未命中处理 ticker={ticker} date={date}: {e}")
-            return None
-        result["_cache_version"] = version
-        result["_cache_created"] = created
-        return result
+
+    # ── 写：版本化条件 upsert ──────────────────────────────────────────
 
     def set_ta(
         self,
         ticker: str,
         date: str,
-        result: dict,
+        result: dict[str, Any],
         config_hash: str = "",
         prompt_ver: str = "",
         model_ver: str = "",
@@ -68,35 +84,25 @@ class TADataCache:
 
         如果已存在相同 key 的记录，只有当 incoming version > stored version
         时才更新，防止旧数据覆盖新数据。
-
-        Parameters
-        ----------
-        ticker       : 股票代码
-        date         : 分析日期
-        result       : TA 分析结果 dict
-        config_hash  : 配置哈希
-        prompt_ver   : prompt 版本
-        model_ver    : 模型版本
-        ttl          : 缓存过期时间（秒），<0 表示永久
-        input_hash   : 输入数据哈希（可选）
         """
-        # 生成 trace ID
         trace_id = str(uuid.uuid4())[:8]
-        # 计算 incoming version（基于时间戳）
         incoming_version = int(time.time())
 
-        def _upsert(conn) -> None:
-            # 检查现有记录
+        def _upsert(conn: Connection) -> None:
             existing = conn.execute(
                 "SELECT version, input_hash FROM ta_cache "
                 "WHERE ticker=? AND date=? AND config_hash=? AND prompt_ver=? AND model_ver=?",
-                (ticker, date, config_hash, prompt_ver, model_ver),
+                (
+                    ticker,
+                    date,
+                    config_hash,
+                    prompt_ver,
+                    model_ver,
+                ),
             ).fetchone()
 
             if existing:
                 stored_version, stored_hash = existing
-                # 版本更新或输入变化（input_hash 不同）都应刷新缓存；
-                # 旧逻辑要求 input_hash 相同才更新，导致参数变化时永远读旧结果。
                 should_update = incoming_version > stored_version or (
                     bool(input_hash) and input_hash != (stored_hash or "")
                 )
