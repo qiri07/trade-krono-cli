@@ -1,4 +1,8 @@
-"""测试 scripts.feishu_notify（向后兼容重导出层，实际实现在 feishu_cli / feishu_utils）。"""
+"""测试飞书推送统一库（scripts.feishu_utils / scripts.feishu_cli）。
+
+原 scripts.feishu_notify / scripts.feishu_core 为向后兼容重导出层，已删除；
+全部功能已下沉至 scripts.feishu_utils，CLI 入口为 scripts.feishu_cli。
+"""
 
 from __future__ import annotations
 
@@ -6,18 +10,17 @@ import json
 from pathlib import Path
 from unittest.mock import patch
 
-# 需要把项目根加入 path，因为脚本使用相对导入
 PROJECT_ROOT = Path(__file__).parent.parent
 
 
 class TestReadTop3FromResults:
-    """_read_top3_from_results 测试（实际定义在 scripts.feishu_cli，feishu_notify 重导出）。"""
+    """_read_top3_from_results 测试（实际定义在 scripts.feishu_cli）。"""
 
     def test_file_not_exists(self, tmp_path: Path) -> None:
         """文件不存在时返回默认文本。"""
         with patch("scripts.feishu_cli.Path") as mock_path:
             mock_path.return_value.exists.return_value = False
-            from scripts.feishu_notify import _read_top3_from_results
+            from scripts.feishu_cli import _read_top3_from_results
 
             result = _read_top3_from_results()
             assert result == "（无报告生成）"
@@ -30,7 +33,7 @@ class TestReadTop3FromResults:
             mock_path = mock_path_cls.return_value
             mock_path.exists.return_value = True
             mock_path.read_text.return_value = "{invalid"
-            from scripts.feishu_notify import _read_top3_from_results
+            from scripts.feishu_cli import _read_top3_from_results
 
             result = _read_top3_from_results()
             assert "解析结果文件失败" in result
@@ -43,7 +46,7 @@ class TestReadTop3FromResults:
             mock_path = mock_path_cls.return_value
             mock_path.exists.return_value = True
             mock_path.read_text.return_value = "{}"
-            from scripts.feishu_notify import _read_top3_from_results
+            from scripts.feishu_cli import _read_top3_from_results
 
             result = _read_top3_from_results()
             assert "无推荐结果" in result
@@ -56,7 +59,7 @@ class TestReadTop3FromResults:
             mock_path = mock_path_cls.return_value
             mock_path.exists.return_value = True
             mock_path.read_text.return_value = "[]"
-            from scripts.feishu_notify import _read_top3_from_results
+            from scripts.feishu_cli import _read_top3_from_results
 
             result = _read_top3_from_results()
             assert "无推荐结果" in result
@@ -76,7 +79,7 @@ class TestReadTop3FromResults:
             mock_path = mock_path_cls.return_value
             mock_path.exists.return_value = True
             mock_path.read_text.return_value = json.dumps(data)
-            from scripts.feishu_notify import _read_top3_from_results
+            from scripts.feishu_cli import _read_top3_from_results
 
             result = _read_top3_from_results()
             assert "600519" in result
@@ -91,31 +94,25 @@ class TestReadTop3FromResults:
             mock_path = mock_path_cls.return_value
             mock_path.exists.return_value = True
             mock_path.read_text.return_value = '"just a string"'
-            from scripts.feishu_notify import _read_top3_from_results
+            from scripts.feishu_cli import _read_top3_from_results
 
             result = _read_top3_from_results()
             assert "未知结果格式" in result
 
 
-class TestFeishuNotifyCLI:
-    """feishu_notify 命令行解析测试（向后兼容重导出）。"""
+class TestFeishuUtilsSymbols:
+    """feishu_utils 公共符号可导入（原 feishu_notify 重导出层已废弃）。"""
 
-    def test_ci_subcommand_parser(self) -> None:
-        """ci 子命令应能正常解析参数。"""
-        # 通过重新导入来测试
-        from scripts import feishu_notify
+    def test_card_builders_exist(self) -> None:
+        """卡片构建函数均在 feishu_utils 中。"""
+        import scripts.feishu_utils as fu
 
-        # 检查模块有 build_ci_card 函数（从 feishu_utils 重导出）
-        assert hasattr(feishu_notify, "build_ci_card")
+        for name in ("build_ci_card", "build_buffett_card", "build_daily_card", "build_text_card"):
+            assert hasattr(fu, name)
 
-    def test_buffett_subcommand_parser(self) -> None:
-        """buffett 子命令应能正常解析参数。"""
-        from scripts import feishu_notify
+    def test_push_and_send_exist(self) -> None:
+        """推送入口均在 feishu_utils 中。"""
+        import scripts.feishu_utils as fu
 
-        assert hasattr(feishu_notify, "build_buffett_card")
-
-    def test_daily_subcommand_parser(self) -> None:
-        """daily 子命令应能正常解析参数。"""
-        from scripts import feishu_notify
-
-        assert hasattr(feishu_notify, "build_daily_card")
+        for name in ("push_feishu", "send_feishu", "send_notification", "load_config", "get_webhook_url"):
+            assert hasattr(fu, name)

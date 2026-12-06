@@ -1,15 +1,16 @@
-"""飞书通知模块 — 向飞书群推送消息。
+"""飞书通知模块 — 基于 scripts.feishu_utils 的直接调用实现。
 
-本模块封装了飞书推送功能，底层调用独立的 CLI 工具。
+底层不再子进程调用 scripts.feishu_cli.py，而是直接调用 feishu_utils
+的卡片构建与 Webhook 发送，统一推送入口。
 
 环境变量：
     FEISHU_WEBHOOK_URL  — Incoming Webhook 地址（备用）
-    FEISHU_APP_ID       — 应用 App ID（需配合 APP_SECRET 使用签名模式，备用）
-    FEISHU_APP_SECRET   — 应用 App Secret（备用）
+    FEISHU_APP_ID       — 应用 App ID（已废弃，保留参数仅供兼容）
+    FEISHU_APP_SECRET   — 应用 App Secret（已废弃，保留参数仅供兼容）
 
 配置优先级：
-    1. ~/.config/feishu-notify/config.json（推荐）
-    2. FEISHU_WEBHOOK_URL 环境变量（备用）
+    1. 显式 webhook_url 参数
+    2. ~/.config/feishu-notify/config.json（推荐）
 
 使用方式：
     from trade_krono_cli.notify import send_feishu
@@ -23,17 +24,23 @@
 
 from __future__ import annotations
 
-import os
-import subprocess
-import sys
 from pathlib import Path
-from typing import Literal
+from typing import Literal, cast
 
 from loguru import logger
 
-# 飞书推送 CLI 脚本路径（相对于项目根目录）
-_FEISHU_CLI_PATH = Path(__file__).resolve().parents[1] / "scripts" / "feishu_cli.py"
+import scripts.feishu_utils as feishu_utils
+
 _DEFAULT_CONFIG_PATH = Path.home() / ".config" / "feishu-notify" / "config.json"
+
+CiStatus = Literal["success", "failure", "cancelled"]
+
+
+def _ci_status(value: object) -> CiStatus:
+    """将任意状态值归一化为卡片允许的字面量，非法值回退到 'success'。"""
+    if value in ("success", "failure", "cancelled"):
+        return cast(CiStatus, value)
+    return "success"
 
 
 def send_feishu(
@@ -52,20 +59,20 @@ def send_feishu(
     content : str
         消息正文（text 模式必需，其他模式忽略）
     webhook_url : str | None
-        Incoming Webhook 地址（已废弃，推荐使用配置文件）
+        Incoming Webhook 地址（优先于配置文件）
     app_id : str | None
-        应用 App ID（已废弃，推荐使用配置文件）
+        已废弃，保留仅供兼容
     app_secret : str | None
-        应用 App Secret（已废弃，推荐使用配置文件）
+        已废弃，保留仅供兼容
     mode : Literal["text", "ci", "daily", "buffett"]
         通知模式
     channel : str
         推送频道
     **kwargs : object
         各模式所需参数：
-        - text: content（必需）
+        - text: content（必需），title（可选）
         - ci: status, branch, commit, jobs, run_url
-        - daily: status, date, tickers, top3, run_url
+        - daily: status, date, tickers, top3, run_url, content
         - buffett: result_file
 
     Returns
@@ -73,100 +80,52 @@ def send_feishu(
     bool
         是否发送成功
     """
-    # 检查配置文件是否存在
-    config_path = _find_config()
+    del app_id, app_secret  # 已废弃，保留参数以兼容旧调用
 
-    # 构建命令
-    cmd = [sys.executable, str(_FEISHU_CLI_PATH), mode, "--channel", channel]
-
-    if config_path:
-        cmd.extend(["--config", str(config_path)])
-
-    # 添加各模式的参数
-    if mode == "text":
-        cmd.extend(["--content", str(content)])
-    elif mode == "ci":
-        cmd.extend(
-            [
-                "--status",
-                str(kwargs.get("status", "success")),
-                "--branch",
-                str(kwargs.get("branch", "")),
-                "--commit",
-                str(kwargs.get("commit", "")),
-                "--jobs",
-                str(kwargs.get("jobs", "")),
-                "--run-url",
-                str(kwargs.get("run_url", "")),
-            ]
-        )
-    elif mode == "daily":
-        cmd.extend(
-            [
-                "--status",
-                str(kwargs.get("status", "success")),
-                "--date",
-                str(kwargs.get("date", "")),
-                "--tickers",
-                str(kwargs.get("tickers", "")),
-                "--top3",
-                str(kwargs.get("top3", "")),
-                "--run-url",
-                str(kwargs.get("run_url", "")),
-            ]
-        )
-    elif mode == "buffett":
-        result_file = kwargs.get("result_file", "")
-        if not result_file:
-            logger.warning("⚠️  buffett 模式缺少 result_file 参数")
-            return False
-        cmd.extend(["--result-file", str(result_file)])
-    else:
-        logger.warning(f"⚠️  未知模式: {mode}")
-        return False
-
-    # 执行 CLI 命令
     try:
-        logger.info(f"📤 发送飞书通知: {mode} channel={channel}")
-        result = subprocess.run(
-            cmd,
-            capture_output=True,
-            text=True,
-            timeout=30,
+        if webhook_url:
+            config: dict = {"webhook_url": webhook_url}
+        else:
+            config = feishu_utils.load_config(_DEFAULT_CONFIG_PATH)
+
+        url = feishu_utils.get_webhook_url(config, channel)
+
+        if mode == "text":
+            payload = feishu_utils.build_text_card(
+                content, title=str(kwargs.get("title", "通知"))
+            )
+        elif mode == "ci":
+            payload = feishu_utils.build_ci_card(
+                status=_ci_status(kwargs.get("status")),
+                branch=str(kwargs.get("branch", "")),
+                commit=str(kwargs.get("commit", "")),
+                jobs=str(kwargs.get("jobs", "")),
+                run_url=str(kwargs.get("run_url", "")),
+            )
+        elif mode == "daily":
+            payload = feishu_utils.build_daily_card(
+                status=_ci_status(kwargs.get("status")),
+                date=str(kwargs.get("date", "")),
+                tickers=str(kwargs.get("tickers", "")),
+                top3=str(kwargs.get("top3", "")),
+                run_url=str(kwargs.get("run_url", "")),
+                content=str(kwargs.get("content", content)),
+            )
+        elif mode == "buffett":
+            result_file = str(kwargs.get("result_file", ""))
+            if not result_file:
+                logger.warning("⚠️  buffett 模式缺少 result_file 参数")
+                return False
+            payload = feishu_utils.build_buffett_card(result_file)
+        else:
+            logger.warning(f"⚠️  未知模式: {mode}")
+            return False
+
+        secret = (
+            config.get("webhook_secret")
+            or config.get("channels", {}).get(channel, {}).get("webhook_secret")
         )
-        if result.returncode == 0:
-            logger.info("✅ 飞书消息发送成功")
-            return True
-        logger.error(f"❌ 飞书推送失败: {result.stderr.strip()}")
-        return False
-    except subprocess.TimeoutExpired:
-        logger.error("❌ 飞书推送超时（30s）")
-        return False
-    except FileNotFoundError:
-        logger.error(f"❌ 找不到飞书推送 CLI: {_FEISHU_CLI_PATH}")
-        return False
+        return feishu_utils.send_feishu(url, payload, secret=secret)
     except Exception as e:
         logger.error(f"❌ 飞书推送异常: {e}")
         return False
-
-
-def _find_config() -> Path | None:
-    """查找飞书推送配置文件。
-
-    Returns
-    -------
-    Path | None
-        配置文件路径，不存在则返回 None
-    """
-    # 优先检查环境变量 FEISHU_CONFIG_PATH
-    env_config = os.getenv("FEISHU_CONFIG_PATH", "").strip()
-    if env_config:
-        config_path = Path(env_config).expanduser()
-        if config_path.exists():
-            return config_path
-
-    # 检查项目默认配置
-    if _DEFAULT_CONFIG_PATH.exists():
-        return _DEFAULT_CONFIG_PATH
-
-    return None
