@@ -11,8 +11,6 @@
 
 from __future__ import annotations
 
-from typing import Any
-
 import numpy as np
 import pandas as pd
 from loguru import logger
@@ -24,7 +22,6 @@ RISK_FREE_ANNUAL = 0.025  # 无风险利率 ~2.5%/年
 def compute_metrics(
     equity_curve: list[tuple[str, float]],
     trades: list[dict],
-    records: list[Any],
     enable_period_analysis: bool = True,
 ) -> dict:
     """计算完整的回测绩效指标。
@@ -35,8 +32,6 @@ def compute_metrics(
         [(日期, 净值), ...] 权益曲线。
     trades : list[dict]
         交易记录列表。
-    records : list[Any]
-        回测记录列表（用于兼容原接口）。
     enable_period_analysis : bool
         是否启用分期收益分析。
 

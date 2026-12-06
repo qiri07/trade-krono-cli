@@ -8,8 +8,14 @@
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    import threading
+
+    from trade_krono_cli.data_providers.factory import DataProviderFactory
+
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from typing import Any
 
 from loguru import logger
 
@@ -22,24 +28,26 @@ from trade_krono_cli.data_providers.benchmark import (
 )
 
 
-def _bench_factory_provider(factory: Any, name: str, ticker: str) -> _BenchResult:
+def _bench_factory_provider(
+    factory: DataProviderFactory, name: str, ticker: str
+) -> _BenchResult:
     """Benchmark 单个 Provider（委托 benchmark 模块）。"""
     return benchmark_provider(factory, name, ticker)
 
 
 def get_cached_ranked_chain_factory(
-    rank_cache: dict[str, Any],
-    rank_lock: Any,
+    rank_cache: dict[str, tuple[list[str], float]],
+    rank_lock: threading.Lock,
     rank_cache_ttl_sec: int,
     ticker_type: str,
-) -> Any:
+) -> tuple[list[str], float] | None:
     """读取排名缓存（委托 benchmark 模块）。"""
     return get_cached_ranked_chain(rank_cache, rank_lock, rank_cache_ttl_sec, ticker_type)
 
 
 def write_ranked_chain_factory(
-    rank_cache: dict[str, Any],
-    rank_lock: Any,
+    rank_cache: dict[str, tuple[list[str], float]],
+    rank_lock: threading.Lock,
     ticker_type: str,
     ranked_chain: list[str],
 ) -> None:
@@ -48,7 +56,7 @@ def write_ranked_chain_factory(
 
 
 def bench_all_providers(
-    factory: Any,
+    factory: DataProviderFactory,
     ticker: str = "sh.600519",
     workers: int | None = None,
 ) -> list[_BenchResult]:
@@ -86,7 +94,7 @@ def bench_all_providers(
 
 
 def get_ranked_chain_for_ticker_factory(
-    factory: Any,
+    factory: DataProviderFactory,
     ticker: str,
 ) -> list[str]:
     """获取并缓存按速度排序的 Provider 链（ticker 类型级缓存，TTL 10 分钟）。
@@ -120,7 +128,7 @@ def get_ranked_chain_for_ticker_factory(
     return ranked_chain
 
 
-def invalidate_rank_cache_factory(factory: Any, ticker_type: str) -> None:
+def invalidate_rank_cache_factory(factory: DataProviderFactory, ticker_type: str) -> None:
     """清除指定 ticker 类型的 Provider 排名缓存。
 
     Args:
