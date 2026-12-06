@@ -19,7 +19,7 @@ from scripts.universe_filter import consume_universe
 from trade_krono_cli.cli_commands._core_helpers import _load_env
 
 
-def run_analysis(date: str, tickers_str: str) -> None:
+def run_analysis(date: str, tickers_str: str, push: int = 1) -> None:
     """执行白名单技术分析 + 汇总飞书推送。"""
     _load_env()
 
@@ -118,15 +118,16 @@ def run_analysis(date: str, tickers_str: str) -> None:
 
     summary_content = "\n".join(summary_lines)
 
-    ok = push_feishu(
-        "daily",
-        status="success",
-        date=date,
-        tickers=tickers_str,
-        top3=top3_str,
-        run_url="local",
-        content=summary_content,
-    )
+    if push:
+        ok = push_feishu(
+            "daily",
+            status="success",
+            date=date,
+            tickers=tickers_str,
+            top3=top3_str,
+            run_url="local",
+            content=summary_content,
+        )
     if ok:
         logger.info("✅ 汇总飞书推送成功")
     else:
@@ -144,9 +145,10 @@ def main() -> None:
         default=_get_merged_whitelist(),
         help="股票代码（逗号分隔，静态+动态白名单合并）",
     )
+    parser.add_argument("--push", type=int, default=1, help="飞书推送：1=是 0=否，默认 1")
     args = parser.parse_args()
 
-    run_analysis(date=args.date, tickers_str=args.tickers)
+    run_analysis(date=args.date, tickers_str=args.tickers, push=args.push)
 
 
 if __name__ == "__main__":

@@ -377,6 +377,7 @@ def main() -> None:
     parser.add_argument("--date", default=datetime.now().strftime("%Y-%m-%d"), help="分析日期")
     parser.add_argument("--top", type=int, default=None, help="只返回前N只（默认全部）")
     parser.add_argument("--workers", type=int, default=20, help="并发数（默认20）")
+    parser.add_argument("--push", type=int, default=1, help="飞书推送：1=是 0=否，默认 1")
     args = parser.parse_args()
 
     _load_env()
@@ -471,7 +472,7 @@ def main() -> None:
     logger.info(f"💾 结果已保存: {result_file}")
 
     # 飞书推送（仅汇总推送，不逐只推送）
-    if results:
+    if results and args.push:
         config = load_config()
         summary = _build_summary_card(results, args.date, None)
 

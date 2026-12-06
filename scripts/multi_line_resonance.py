@@ -328,6 +328,7 @@ def main() -> None:
     parser.add_argument("--date", default=None, help="分析日期（默认今天）")
     parser.add_argument("--top", type=int, default=0, help="只返回前N只（0=全部）")
     parser.add_argument("--workers", type=int, default=20, help="并发数（默认20）")
+    parser.add_argument("--push", type=int, default=1, help="飞书推送：1=是 0=否，默认 1")
     args = parser.parse_args()
 
     _load_env = None
@@ -462,7 +463,7 @@ def main() -> None:
             ai_result = {}
 
     # 飞书推送（仅汇总推送，不逐只推送）
-    if results:
+    if results and args.push:
         summary = _build_summary_card(results, date_str, ai_result)
         config = load_config()
 

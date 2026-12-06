@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import subprocess
@@ -130,6 +131,10 @@ def _save_ai_result(ai_result: AiVerificationResult, result_txt_path: str) -> No
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser(description="同花顺巴菲特六闸门筛选器 — 并行加速版")
+    parser.add_argument("--push", type=int, default=1, help="飞书推送：1=是 0=否，默认 1")
+    args = parser.parse_args()
+
     # 前置：加载 .env 环境变量（LLM API Key 等）
     _load_env()
 
@@ -224,7 +229,8 @@ def main() -> None:
         print(f"缓存已保存：{saved} 条新记录", flush=True)
 
         # 7. 推送飞书通知（含 AI 分析摘要）
-        _push_feishu_buffett(out_path, ai_summary=ai_summary)
+        if args.push:
+            _push_feishu_buffett(out_path, ai_summary=ai_summary)
 
     finally:
         conn.close()
