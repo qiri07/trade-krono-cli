@@ -75,10 +75,10 @@ outputs/            # 运行结果：缓存、报告、日志（部分已 gitign
 | kline_repair | K 线复权污染修复（repair_kline_cache.py --apply） | sync | `NO_SYNC=0` | 3600 |
 | metadata | 参考数据 TTL 刷新（fetch_reference_data.py） | sync, kline_repair | `NO_SYNC=0` | 3600 |
 | universe | 统一前置股票池过滤（ST/北交所/ETF/次新/停牌/低价/低流动性/市值） | metadata | 是 | 7200 |
-| buffett | 巴菲特六闸门筛选（并行版，tests/buffett_screen_parallel.py） | universe | 是 | 5400 |
-| resonance | 三线共振扫描（multi_line_resonance.py） | universe | 是 | 7200 |
-| multi_head | 多头排列扫描（multi_scan.py） | universe | 是 | 7200 |
-| whitelist | 白名单分析 + AI 核实 + 飞书推送（scripts.daily_analysis） | universe, buffett | 是 | 3600 |
+| buffett | 巴菲特六闸门筛选（并行版，tests/buffett_screen_parallel.py，默认推送） | universe | 是 | 5400 |
+| resonance | 三线共振扫描（multi_line_resonance.py，默认推送） | universe | 是 | 7200 |
+| multi_head | 多头排列扫描（multi_scan.py，默认推送） | universe | 是 | 7200 |
+| whitelist | 白名单分析 + AI 核实 + 飞书推送（scripts.daily_analysis，默认推送） | universe, buffett | 是 | 3600 |
 | double_ma | 双均线金叉筛选（完整模式） | universe | 是 | 3600 |
 | macd_ma | MACD+均线筛选（macd_ma_screener.py） | universe | 是 | 3600 |
 | czsc | 缠论信号全市场扫描（DB 导出 parquet 后扫描并推送） | universe | 是 | 3600 |
@@ -93,7 +93,7 @@ outputs/            # 运行结果：缓存、报告、日志（部分已 gitign
 | export_obsidian | 每日结果导出到 Obsidian 知识库（export_obsidian_results.py） | combined | 是 | 600 |
 | review_monthly | 近 1 月上榜次数 Top 10 回顾 + 飞书推送（review_monthly_screen.py） | combined | 是 | 600 |
 
-步骤启用受环境变量控制：`NO_SYNC`（A 股/港股基础同步）、`SKIP_HK`（港股元数据与筛选）、`EXPORT`（共享导出）、`NO_PUSH`/`DRY_RUN`（飞书推送与干跑）。`czsc`/`hk_screen` 命令中通过 `expected_trading_day()` 传入 `--date`。
+步骤启用受环境变量控制：`NO_SYNC`（A 股/港股基础同步）、`SKIP_HK`（港股元数据与筛选）、`EXPORT`（共享导出）、`NO_PUSH`/`DRY_RUN`（飞书推送与干跑）。`czsc`/`hk_screen` 命令中通过 `expected_trading_day()` 传入 `--date`。所有选股步骤默认飞书推送结果，设置 `NO_PUSH=1` 可统一关闭。
 
 ## 关键规则
 1. 所有命令使用 `uv run` 前缀，禁止裸 `python` / `pytest`
