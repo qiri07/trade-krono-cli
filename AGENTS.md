@@ -82,7 +82,7 @@ outputs/            # 运行结果：缓存、报告、日志（部分已 gitign
 | double_ma | 双均线金叉筛选（完整模式） | universe | 是 | 3600 |
 | macd_ma | MACD+均线筛选（macd_ma_screener.py） | universe | 是 | 3600 |
 | czsc | 缠论信号全市场扫描（DB 导出 parquet 后扫描并推送） | universe | 是 | 3600 |
-| intraday | 盘中技术信号扫描（不推送） | universe | 是 | 3600 |
+| intraday | 盘中技术信号扫描（默认推送） | universe | 是 | 3600 |
 | sixdim | 六维选股（逻辑/估值/位置/趋势/股东人数/量价） | universe | 是 | 7200 |
 | fivemust | 五必筛选（a_stock_screen/cli.py --fivemust） | universe | 是 | 7200 |
 | sync_hk | 港股 K 线增量同步（full_hk_history_sync.py） | check, backup | 否（需 `--enable sync_hk`） | 7200 |

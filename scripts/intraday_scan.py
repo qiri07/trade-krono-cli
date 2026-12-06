@@ -560,7 +560,7 @@ def main() -> None:
         default=1,
         help="至少命中 N 个信号才显示（默认 1）",
     )
-    parser.add_argument("--push", type=int, default=0, help="飞书推送：1=汇总推送")
+    parser.add_argument("--push", type=int, default=1, help="飞书推送：1=汇总推送")
     parser.add_argument("--verbose", type=int, default=1, help="0=安静模式")
     parser.add_argument(
         "--all",
