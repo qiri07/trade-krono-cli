@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Any, cast
+from typing import Any
 
 
 class FactorCluster(str, Enum):
@@ -245,29 +245,4 @@ def filter_by_resonance(
     return filtered
 
 
-# ── 便捷函数：兼容旧交集逻辑的迁移包装 ────────────────────────────────────────
 
-def legacy_intersection_filter(
-    source_sets: dict[str, set[str]],
-    min_sources: int = 4,
-) -> list[dict[str, Any]]:
-    """
-    兼容旧逻辑：简单的交集计数过滤。
-    逐步迁移期间保留，新代码请使用 filter_by_resonance。
-    """
-    candidates = []
-    all_tickers = set()
-    for codes in source_sets.values():
-        all_tickers.update(codes)
-
-    for ticker in all_tickers:
-        hit_sources = [src for src, codes in source_sets.items() if ticker in codes]
-        if len(hit_sources) >= min_sources:
-            candidates.append({
-                "code": ticker,
-                "hit_sources": hit_sources,
-                "hit_count": len(hit_sources),
-            })
-
-    candidates.sort(key=lambda x: -cast("int", x["hit_count"]))
-    return candidates

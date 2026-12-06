@@ -27,7 +27,6 @@ from trade_krono_cli.factor_clusters import (
     calculate_cluster_scores,
     filter_by_resonance,
     get_cluster_weights,
-    legacy_intersection_filter,
 )
 
 # ── FactorCluster 枚举 ──────────────────────────────────────────────────
@@ -374,43 +373,4 @@ class TestFilterByResonance:
         assert result[0]["resonance_result"]["ticker"] == "sh.600519"
 
 
-# ── legacy_intersection_filter ─────────────────────────────────────────
 
-
-class TestLegacyIntersectionFilter:
-    def test_empty_input(self) -> None:
-        result = legacy_intersection_filter({})
-        assert result == []
-
-    def test_basic_intersection(self) -> None:
-        source_sets = {
-            "whitelist": {"sh.600519", "sz.000858"},
-            "six_dim": {"sh.600519", "sh.600036"},
-            "resonance": {"sh.600519"},
-            "double_ma": {"sh.600519"},
-        }
-        result = legacy_intersection_filter(source_sets, min_sources=3)
-        assert len(result) == 1
-        assert result[0]["code"] == "sh.600519"
-        assert result[0]["hit_count"] == 4
-
-    def test_min_sources_default_4(self) -> None:
-        source_sets = {
-            "a": {"sh.600519", "sz.000858"},
-            "b": {"sh.600519"},
-            "c": {"sh.600519"},
-            "d": {"sh.600519"},
-        }
-        result = legacy_intersection_filter(source_sets)  # min_sources=4 default
-        assert len(result) == 1
-        assert result[0]["code"] == "sh.600519"
-
-    def test_sorted_by_hit_count_desc(self) -> None:
-        source_sets = {
-            "a": {"sh.600519", "sz.000858"},
-            "b": {"sh.600519"},
-            "c": {"sh.600519"},
-        }
-        result = legacy_intersection_filter(source_sets, min_sources=2)
-        assert result[0]["code"] == "sh.600519"  # hit_count=3 > sz.000858 hit_count=1
-        assert result[0]["hit_count"] >= result[-1]["hit_count"]
