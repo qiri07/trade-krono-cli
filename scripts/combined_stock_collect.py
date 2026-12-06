@@ -301,6 +301,20 @@ def _codes_from_czsc_csv(path: Path) -> set[str]:
     return codes
 
 
+def _warn_missing_source(
+    label: str,
+    path_display: str,
+    date_str: str,
+    step_hint: str,
+    prefix: str = "选股线",
+) -> None:
+    """防御性告警：来源文件缺失会让该线静默记 0 只。"""
+    logger.warning(
+        f"⚠️ {prefix} [{label}] 结果文件缺失：{path_display}（{date_str}），该线记 0 只；"
+        f"如非预期请检查 daily_flow.sh 是否已先跑 {step_hint} 步骤"
+    )
+
+
 def collect_source_sets(
     date_str: str,
     results_dir: Path | None = None,
@@ -371,17 +385,21 @@ def collect_source_sets(
         if key in ("whitelist", "buffett_wl"):
             continue  # 白名单为三路并集 / 静态文件，单路缺失不告警
         if not (results_dir / tmpl).exists():
-            logger.warning(
-                f"⚠️ 选股线 [{_SOURCE_LABELS.get(key, key)}] 结果文件缺失："
-                f"{tmpl}（{date_str}），该线记 0 只；如非预期请检查 daily_flow.sh 是否已先跑第 10 步"
+            _warn_missing_source(
+                label=_SOURCE_LABELS.get(key, key),
+                path_display=tmpl,
+                date_str=date_str,
+                step_hint="第 10 步",
             )
     for key, tmpl in _CZSC_TEMPLATES.items():
         czsc_path = czsc_dir / tmpl.format(dc=dc)
         if not czsc_path.exists():
-            logger.warning(
-                f"⚠️ 缠论选股线 [{_SOURCE_LABELS.get(key, key)}] 结果文件缺失："
-                f"{czsc_path.name}（{date_str}），该线记 0 只；"
-                f"如非预期请检查 daily_flow.sh 是否已先跑 czsc 步骤"
+            _warn_missing_source(
+                label=_SOURCE_LABELS.get(key, key),
+                path_display=czsc_path.name,
+                date_str=date_str,
+                step_hint="czsc 步骤",
+                prefix="缠论选股线",
             )
 
     # ── 盘中扫描结果（最新的 intraday_scan_YYYYMMDD_HHMM.json）──────────
@@ -411,10 +429,12 @@ def collect_source_sets(
             logger.warning(f"⚠️ 盘中共振结果文件解析失败：{latest_intraday.name}，{e}")
             result["intraday"] = set()
     else:
-        logger.warning(
-            f"⚠️ 盘中共振选股线 [盘中共振] 结果文件缺失："
-            f"outputs/results/intraday_scan_*.json（{date_str}），该线记 0 只；"
-            f"如非预期请检查 daily_flow.sh 是否已先跑 intraday 步骤"
+        _warn_missing_source(
+            label="盘中共振",
+            path_display="outputs/results/intraday_scan_*.json",
+            date_str=date_str,
+            step_hint="intraday 步骤",
+            prefix="盘中共振选股线",
         )
         result["intraday"] = set()
 

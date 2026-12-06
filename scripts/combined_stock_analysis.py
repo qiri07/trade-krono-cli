@@ -50,7 +50,6 @@ from trade_krono_cli.factor_clusters import (
     build_resonance_result,
     filter_by_resonance,
     get_cluster_weights,
-    legacy_intersection_filter,
 )
 from trade_krono_cli.market_state import MarketState, identify_market_state
 from trade_krono_cli.research_db import get_research  # noqa: PLC0415
@@ -234,6 +233,27 @@ def _build_candidate_entry(c: StockCandidate) -> dict[str, object]:
     return entry
 
 
+def _build_out_payload(
+    *,
+    date: str,
+    source_sets: dict[str, set[str]],
+    analyzed: list[StockCandidate],
+    extra: dict[str, object] | None = None,
+) -> dict[str, object]:
+    """构建汇总 JSON 公共字段，由 replay 模式与主流程共用。
+
+    统一输出 date / source_counts / analyzed，extra 字段由调用方补充。
+    """
+    payload: dict[str, object] = {
+        "date": date,
+        "source_counts": {k: len(v) for k, v in source_sets.items()},
+        "analyzed": [_build_candidate_entry(c) for c in analyzed],
+    }
+    if extra:
+        payload.update(extra)
+    return payload
+
+
 def _write_intersection_json(
     cands: list[StockCandidate],
     analyzed: list[StockCandidate],
@@ -254,14 +274,16 @@ def _write_intersection_json(
     """
     # 按交集次数降序排列，与飞书卡片展示顺序一致
     all_cands = sorted(cands, key=lambda c: -c.hit_count)
-    out_payload = {
-        "date": args.date,
-        "min_sources": args.min_sources,
-        "source_counts": {k: len(v) for k, v in source_sets.items()},
-        "intersection_total": len(cands),
-        "analyzed_count": len(analyzed),
-        "analyzed": [_build_candidate_entry(c) for c in all_cands],
-    }
+    out_payload = _build_out_payload(
+        date=args.date,
+        source_sets=source_sets,
+        analyzed=all_cands,
+        extra={
+            "min_sources": args.min_sources,
+            "intersection_total": len(cands),
+            "analyzed_count": len(analyzed),
+        },
+    )
     out_file.write_text(
         json.dumps(out_payload, ensure_ascii=False, indent=2),
         encoding="utf-8",
@@ -554,10 +576,18 @@ def main() -> None:
     )
 
     # 传统交集过滤（独立路径，记录通过名单用于并集/交集模式）
-    # 同 resonance_results：动态字段，Any 表示运行时增补的键
+    # 复用 scripts.combined_stock_intersect.build_intersection（唯一交集实现）
     legacy_filtered: list[dict[str, Any]] = []
     if args.min_sources and args.min_sources > 0:
-        legacy_filtered = legacy_intersection_filter(source_sets, args.min_sources)
+        legacy_cands = build_intersection(source_sets, args.min_sources)
+        legacy_filtered = [
+            {
+                "code": c.code,
+                "hit_sources": list(c.sources),
+                "hit_count": c.hit_count,
+            }
+            for c in legacy_cands
+        ]
     legacy_codes = {c["code"] for c in legacy_filtered}
     logger.info(
         f"传统交集过滤（最少 {args.min_sources} 条线）：{len(legacy_filtered)} 只通过"
@@ -666,11 +696,6 @@ def main() -> None:
     analyzed.sort(key=lambda c: -c.resonance_data.get("final_score", 0) if c.resonance_data else 0)
     logger.info(f"  有效技术分析结果：{len(analyzed)} 只")
 
-    # ── Step 4: 汇总文件路径（在 Step 5.6 回测 attach 之后写出，确保 kronos/backtest 完整）──
-    dc = args.date.replace("-", "")
-    out_file = Path(get_settings().results_dir) / f"combined_intersection_{dc}.json"
-    out_file.parent.mkdir(parents=True, exist_ok=True)
-
     # ── Step 5: AI 核实（聚合交集 + 多线共振视角）────────────────
     logger.info("🤖 启动 AI 核实...")
     ai_summary = ""
@@ -712,18 +737,20 @@ def main() -> None:
     out_file.parent.mkdir(parents=True, exist_ok=True)
 
     all_cands = sorted(analyzed, key=lambda c: -c.resonance_data.get("final_score", 0) if c.resonance_data else 0)
-    out_payload = {
-        "date": args.date,
-        "market_state": market_state_result.to_dict(),
-        "filter_mode": args.filter_mode,
-        "min_score": args.min_score,
-        "min_clusters": args.min_clusters if hasattr(args, 'min_clusters') else 2,
-        "min_sources": args.min_sources,
-        "cluster_weights": dict(get_cluster_weights(market_state.value)),
-        "source_counts": {k: len(v) for k, v in source_sets.items()},
-        "candidates_total": len(analyzed),
-        "analyzed": [_build_candidate_entry(c) for c in all_cands],
-    }
+    out_payload = _build_out_payload(
+        date=args.date,
+        source_sets=source_sets,
+        analyzed=all_cands,
+        extra={
+            "market_state": market_state_result.to_dict(),
+            "filter_mode": args.filter_mode,
+            "min_score": args.min_score,
+            "min_clusters": args.min_clusters if hasattr(args, 'min_clusters') else 2,
+            "min_sources": args.min_sources,
+            "cluster_weights": dict(get_cluster_weights(market_state.value)),
+            "candidates_total": len(analyzed),
+        },
+    )
     out_file.write_text(
         json.dumps(out_payload, ensure_ascii=False, indent=2),
         encoding="utf-8",
