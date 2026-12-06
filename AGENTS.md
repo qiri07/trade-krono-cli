@@ -62,7 +62,7 @@ outputs/            # 运行结果：缓存、报告、日志（部分已 gitign
 6. **回顾分析**：近1月上榜次数 Top 10 回顾，加 Top 10 每只股票近1月涨幅统计及新上榜 Top 5，结果推送飞书（`review_monthly` step，依赖 `combined`）
 7. **共享数据导出**：将缓存数据导出为多种格式，供下游项目直接使用
 
-## 流水线 step 注册表（24 个）
+## 流水线 step 注册表（25 个）
 
 `trade-krono-cli run --all` 按拓扑顺序执行默认启用的 step；单步可用 `--step <name>`，`--enable`/`--disable` 显式控制；`--resume` 读取 `flow_checkpoint_YYYYMMDD.json` 断点续跑，单步成功后会清除下游依赖的陈旧失败状态，允许重跑。
 
@@ -79,6 +79,7 @@ outputs/            # 运行结果：缓存、报告、日志（部分已 gitign
 | resonance | 三线共振扫描（multi_line_resonance.py，默认推送） | universe | 是 | 7200 |
 | multi_head | 多头排列扫描（multi_scan.py，默认推送） | universe | 是 | 7200 |
 | whitelist | 白名单分析 + AI 核实 + 飞书推送（scripts.daily_analysis，默认推送） | universe, buffett | 是 | 3600 |
+| whitelist_alert | 白名单异常监控与告警（scripts.whitelist_alert，默认推送） | universe | 是 | 3600 |
 | double_ma | 双均线金叉筛选（完整模式） | universe | 是 | 3600 |
 | macd_ma | MACD+均线筛选（macd_ma_screener.py） | universe | 是 | 3600 |
 | czsc | 缠论信号全市场扫描（DB 导出 parquet 后扫描并推送） | universe | 是 | 3600 |

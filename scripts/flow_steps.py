@@ -204,6 +204,22 @@ STEPS: list[Step] = [
         timeout=3600,
     ),
     Step(
+        name="whitelist_alert",
+        description="白名单异常监控与告警（scripts.whitelist_alert，默认推送）",
+        command=[
+            "uv",
+            "run",
+            "python",
+            "scripts/whitelist_alert.py",
+            "--date",
+            expected_trading_day(),
+            *([] if PUSH_FLAG == 1 else ["--no-push"]),
+        ],
+        enabled_by_default=True,
+        depends_on=["universe"],
+        timeout=3600,
+    ),
+    Step(
         name="double_ma",
         description="双均线金叉筛选（完整模式）",
         command=[
