@@ -39,7 +39,7 @@ CiStatus = Literal["success", "failure", "cancelled"]
 def _ci_status(value: object) -> CiStatus:
     """将任意状态值归一化为卡片允许的字面量，非法值回退到 'success'。"""
     if value in ("success", "failure", "cancelled"):
-        return cast(CiStatus, value)
+        return cast("CiStatus", value)
     return "success"
 
 
