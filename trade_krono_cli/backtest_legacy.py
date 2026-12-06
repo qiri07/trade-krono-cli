@@ -397,7 +397,6 @@ class BacktestEngine:
         metrics = compute_metrics(
             daily_equity,
             trades,
-            records,
             enable_period_analysis=self.enable_period_analysis,
         )
 
@@ -464,35 +463,6 @@ class BacktestEngine:
             side="sell",
         )
 
-    # ── 拆分检测（委托 backtest_splits）─────────────────────────────────
-
-    def _apply_split_adjustment(
-        self,
-        price: float,
-        adjustment_factor: float,
-    ) -> float:
-        """应用拆分调整因子到价格（委托 backtest_splits）。"""
-        from trade_krono_cli.backtest_splits import apply_split_adjustment
-
-        return apply_split_adjustment(price, adjustment_factor)
-
-    def detect_split_for_ticker(
-        self,
-        ticker: str,
-        price_history: list[tuple[str, float]],
-    ) -> list[dict]:
-        """检测单只股票的拆分事件（委托 backtest_splits）。"""
-        from trade_krono_cli.backtest_splits import (
-            detect_split_for_ticker as _detect_split_for_ticker,
-        )
-
-        return _detect_split_for_ticker(
-            ticker,
-            price_history,
-            split_ratio_threshold=self.split_ratio_threshold,
-            enable_split_detection=self.enable_split_detection,
-        )
-
     # ── 向后兼容：价格获取（委托 backtest_prices）──────────────────────
 
     def _resolve_price(
@@ -542,24 +512,6 @@ class BacktestEngine:
             return None
         return get_exit_price(
             ticker, date, {ticker: resolved}, self.default_order_type.value
-        )
-
-    # ── 向后兼容：绩效指标（委托 backtest_metrics）─────────────────────
-
-    def _compute_metrics(
-        self,
-        daily_equity: list[tuple[str, float]],
-        trades: list[dict],
-        records: list,
-    ) -> dict:
-        """计算绩效指标（向后兼容，委托 backtest_metrics.compute_metrics）。"""
-        from trade_krono_cli.backtest_metrics import compute_metrics
-
-        return compute_metrics(
-            daily_equity,
-            trades,
-            records,
-            enable_period_analysis=self.enable_period_analysis,
         )
 
 

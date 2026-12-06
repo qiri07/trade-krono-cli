@@ -25,10 +25,15 @@ from loguru import logger
 from trade_krono_cli.backtest_benchmarks import build_backtest_records
 from trade_krono_cli.backtest_engine import BacktestEngine, OrderType
 from trade_krono_cli.configs.trading import ConstraintConfig
-from trade_krono_cli.eval_data import EvalRecord, apply_roundtrip_cost, calc_return, get_close_price
+from trade_krono_cli.eval_data import (
+    EvalRecord,
+    apply_roundtrip_cost,
+    calc_return,
+    get_close_price,
+    is_price_at_limit,
+)
 from trade_krono_cli.prediction_eval_backtest import _get_price_from_cache
 from trade_krono_cli.research_db import get_research
-from trade_krono_cli.trading_constraints import compute_limit_prices
 
 # ─────────────────────────────────────────────────────────────────────────────
 # 信号来源分类
@@ -194,23 +199,6 @@ def build_eval_records(
 
     logger.info(f"✅ 构建完成: {len(eval_records)} 条评估记录")
     return eval_records
-
-
-def is_price_at_limit(
-    ticker: str,
-    price: float,
-    prev_close: float,
-    direction: str,
-) -> bool:
-    """判断价格是否触及涨跌停"""
-    if prev_close is None or prev_close <= 0:
-        return False
-    limit_up, limit_down = compute_limit_prices(prev_close, ticker)
-    if limit_up is None:
-        return False
-    if direction == "up":
-        return price >= limit_up * 0.999
-    return limit_down is not None and price / limit_down <= 1.001
 
 
 def get_kline_window(ticker: str, start_date: str, end_date: str):
