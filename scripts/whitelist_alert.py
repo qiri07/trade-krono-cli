@@ -83,6 +83,27 @@ MAX_STALE_CALENDAR_DAYS: int = 5
 # 不纳入「资产负债率 > 80%」告警。
 FINANCIAL_INDUSTRY_PREFIXES: tuple[str, ...] = ("J66", "J67", "J68", "J69")
 
+# 兜底：已知金融股（证监会 J 类金融业）代码集合。
+# baostock 行业查询可能返回 None 或非 J 开头代码时，用此集合避免金融股
+# 被误按资产负债率 > 80% 告警。格式 sh./sz. + 6 位代码，与 normalize_ticker_key 输出一致。
+_KNOWN_FINANCIAL_TICKERS: frozenset[str] = frozenset(
+    {
+        "sh.600000",  # 浦发银行
+        "sh.600036",  # 招商银行
+        "sh.601166",  # 兴业银行
+        "sh.601318",  # 中国平安
+        "sh.601658",  # 邮储银行
+        "sh.601985",  # 中信银行
+        "sh.601988",  # 中国银行
+        "sh.600030",  # 中信证券
+        "sh.601702",  # 华泰证券
+        "sz.000001",  # 平安银行
+    }
+)
+
+# 金融相关名称关键词，作为兜底的二级判断（谨慎：仅用于明显金融特征）
+_FINANCIAL_NAME_KEYWORDS: tuple[str, ...] = ("银行", "保险", "证券", "信托", "金融", "租赁")
+
 _FUYAO_BASE = "https://fuyao.aicubes.cn"
 _FUYAO_HEADERS = {
     "X-api-key": (
@@ -220,6 +241,22 @@ def _is_financial_industry(industry_code: str | None) -> bool:
     if not industry_code:
         return False
     return any(industry_code.startswith(p) for p in FINANCIAL_INDUSTRY_PREFIXES)
+
+
+def _is_financial_by_fallback(
+    ticker: str, name: str, industry_code: str | None
+) -> bool:
+    """金融股兜底判断。
+
+    若 baostock 行业查询缺失/非 J 类，但通过已知代码或名称关键词仍可
+    判定为金融股，则返回 True，避免金融股误按资产负债率 > 80% 告警。
+    仅作为行业查询失效时的二级保险，不替代正常行业代码判断。
+    """
+    if _is_financial_industry(industry_code):
+        return True
+    if ticker in _KNOWN_FINANCIAL_TICKERS:
+        return True
+    return any(kw in name for kw in _FINANCIAL_NAME_KEYWORDS)
 
 
 def _is_st(ticker: str, metadata: dict[str, dict[str, object]]) -> bool:
@@ -493,9 +530,11 @@ def analyze_whitelist(
         debt_to_asset = fin.get("debt_to_asset")
 
         # ── 行业分类（申万一级行业分流） ──
-        # 优先使用缓存中的行业，缺失再调 baostock 并回写缓存
+        # 优先使用缓存中的行业，缺失再调 baostock 并回写缓存；
+        # baostock 查询失效时，再用兜底规则（已知代码/名称关键词）识别金融股，
+        # 避免金融股误按资产负债率 > 80% 告警。
         industry_code = industry_from_cache or _get_industry_code(ticker)
-        is_financial = _is_financial_industry(industry_code)
+        is_financial = _is_financial_by_fallback(ticker, name, industry_code)
         if is_financial:
             financial_skipped.append(ticker)
 
