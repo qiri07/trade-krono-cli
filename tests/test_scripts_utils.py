@@ -25,25 +25,11 @@ class TestGetProviderChain:
     """Provider chain logic tests."""
 
     def test_sh_ticker(self) -> None:
-        # 沪深普通股走 tonghuashun/efinance/akshare/easyquotation/mootdx/baostock 链（baostock 置末）
-        assert get_provider_chain("sh.600519") == [
-            "tonghuashun",
-            "efinance",
-            "akshare",
-            "easyquotation",
-            "mootdx",
-            "baostock",
-        ]
+        # 沪深普通股走 akshare 唯一源（其余源在当前网络环境下均不可用）
+        assert get_provider_chain("sh.600519") == ["akshare"]
 
     def test_sz_ticker(self) -> None:
-        assert get_provider_chain("sz.000001") == [
-            "tonghuashun",
-            "efinance",
-            "akshare",
-            "easyquotation",
-            "mootdx",
-            "baostock",
-        ]
+        assert get_provider_chain("sz.000001") == ["akshare"]
 
     def test_sh_etf_ticker(self) -> None:
         """沪市 ETF（51/58 开头）走 etf 段，baostock 置首。"""
@@ -157,9 +143,9 @@ class TestGetProviderChainWithYaml:
         """YAML 文件缺失时回退到内置硬编码链。"""
         set_providers_config_file(tmp_path / "nonexistent.yaml")
         assert get_provider_chain("sh.600519") == [
+            "akshare",
             "tonghuashun",
             "efinance",
-            "akshare",
             "easyquotation",
             "mootdx",
             "baostock",
@@ -172,9 +158,9 @@ class TestGetProviderChainWithYaml:
         p.write_text("defaults: [broken, syntax, ::]", encoding="utf-8")
         set_providers_config_file(p)
         assert get_provider_chain("sh.600519") == [
+            "akshare",
             "tonghuashun",
             "efinance",
-            "akshare",
             "easyquotation",
             "mootdx",
             "baostock",
@@ -185,9 +171,9 @@ class TestGetProviderChainWithYaml:
         set_providers_config_file(tmp_path / "missing.yaml")
         cfg = load_provider_config(force_reload=True)
         assert cfg["defaults"]["sh"] == [
+            "akshare",
             "tonghuashun",
             "efinance",
-            "akshare",
             "easyquotation",
             "mootdx",
             "baostock",

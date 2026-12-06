@@ -236,8 +236,8 @@ class TestFetchKlineFallback:
         assert mock_p1.fetch_kline.call_count == 0  # 跳过
         assert mock_p2.fetch_kline.call_count == 1
 
-    def test_health_check_failure_skips_provider(self) -> None:
-        """健康检查未通过时跳过该 provider。"""
+    def test_health_check_failure_still_attempts_provider(self) -> None:
+        """健康检查未通过时不再直接跳过，仍尝试实际拉取；失败后再降级。"""
         factory = DataProviderFactory(primary="p1", fallbacks=["p2"])
         mock_p1 = MagicMock()
         mock_p1.supports_kline = True
@@ -255,5 +255,7 @@ class TestFetchKlineFallback:
             result = factory.fetch_kline("sh.600519", "2026-01-01", "2026-01-02")
 
         assert result is not None
-        assert mock_p1.fetch_kline.call_count == 0
+        # p1 健康检查失败但仍会被尝试实际拉取（返回空数据后降级）
+        assert mock_p1.fetch_kline.call_count == 1
+        # p2 作为降级源成功拉取
         assert mock_p2.fetch_kline.call_count == 1

@@ -6,14 +6,19 @@
 
 from __future__ import annotations
 
+import sys
 from dataclasses import dataclass
 from datetime import datetime
 from enum import Enum
 from io import BytesIO
+from pathlib import Path
 from typing import Any
 
 import pandas as pd
 from loguru import logger
+
+# 确保 scripts 包可被 import（trade-krono-cli CLI 入口点不会自动将项目根加入 sys.path）
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from scripts._utils import get_cache_db_path, get_sqlite_conn
 

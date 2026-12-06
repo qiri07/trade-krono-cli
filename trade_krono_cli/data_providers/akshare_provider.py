@@ -336,7 +336,7 @@ class AkShareProvider(DataProvider):
                 symbol="600519",
                 start_date="20260801",
                 end_date="20260813",
-                adjust="1",
+                adjust="qfq",
             )
             return df is not None and not df.empty
         except Exception as e:

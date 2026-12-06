@@ -337,8 +337,9 @@ class DataProviderFactory(ProviderInstanceManager):
                 logger.debug(f"{name}: 不支持 K 线，跳过")
                 continue
             if not self._provider_healthy(name, provider):
-                logger.debug(f"{name}: 健康检查未通过，跳过")
-                continue
+                # 健康检查可能因瞬时网络抖动失败（如 RemoteDisconnected），不直接跳过，
+                # 而是继续尝试实际拉取；实际拉取本身有重试与失败处理，失败后再降级。
+                logger.debug(f"{name}: 健康检查未通过，仍尝试实际拉取")
 
             # 获取限流许可，如果需要等待则先等待
             wait_time = self._rate_limiter.acquire(name)
