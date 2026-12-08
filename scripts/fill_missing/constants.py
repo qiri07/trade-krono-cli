@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 # 历史数据不足阈值：单一来源为 scripts/_utils.py，此处仅向后兼容再导出。
@@ -19,8 +20,8 @@ START_DATE = "2020-01-01"
 # START_DATE=2020-01-01，A 股 2020 年首个交易日为 01-02，此处留出数日容差。
 FULL_HISTORY_START = "2020-01-10"
 
-# 并发线程数
-WORKERS = 3
+# 并发线程数（可用 TKC_FILL_WORKERS 环境变量覆盖，0 表示串行）
+WORKERS = int(os.getenv("TKC_FILL_WORKERS", "3"))
 
 # 单 provider 拉取超时（秒）
 FETCH_TIMEOUT = 45

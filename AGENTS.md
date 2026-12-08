@@ -56,7 +56,11 @@ outputs/            # 运行结果：缓存、报告、日志（部分已 gitign
 ## 核心流程
 0. **市场范围**：「执行今日流程」默认仅 A 股——`bash scripts/daily_flow.sh` 等价于
    `flow_runner.py run --all --market a`，自动过滤港股（sync_hk/metadata_hk/hk_screen）
-   与 ETF（sync_etf）step；需全市场时显式 `MARKET=all bash scripts/daily_flow.sh`
+   与 ETF（sync_etf）step；需全市场时显式 `MARKET=all bash scripts/daily_flow.sh`。
+   数据与逻辑双层禁用：sync 走 `--markets a`（不拉港股/ETF/北交所数据）；
+   选股脚本侧由 `scripts/_utils/ticker.py:market_scope()` 读取同一 `MARKET`
+   变量收窄股票池（`get_all_tickers()` 等共用入口过滤，港股/ETF/北交所不进入
+   选股逻辑），`MARKET=all`/未设置时不过滤（独立运行兼容）
 1. **数据同步**：同步股票/ETF/港股行情与基本面元数据
 2. **股票池过滤**：剔除 ST / 北交所 / 港股 / ETF / 停牌 / 低价 / 次新 / 低流动性 / 小市值
 3. **多维选股**：巴菲特筛选、三线共振、多头排列、双均线金叉、启动信号、MACD+均线等

@@ -10,8 +10,10 @@
 # 本文件缺失或解析失败时，回退到脚本内硬编码链（保持向后兼容）。
 
 defaults:
-  sh: [akshare]
-  sz: [akshare]
+  # baostock 优先（前复权基准稳定、质量最佳）；tonghuashun 为可用性兜底
+  # （baostock 限流/黑名单时自动降级，2026-12-08 实战验证）；akshare 最后兜底
+  sh: [baostock, tonghuashun, akshare]
+  sz: [baostock, tonghuashun, akshare]
   bj: [tonghuashun, efinance]
   hk: [akshare_hk, tonghuashun, akshare, easyquotation]
 

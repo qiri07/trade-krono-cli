@@ -6,6 +6,8 @@
 
 from __future__ import annotations
 
+import os
+
 from scripts._utils.constants import (
     BSE_CODE_PREFIXES,
     ETF_SH_PREFIXES,
@@ -70,6 +72,25 @@ def market_key(ticker: str) -> str:
     if is_etf_ticker(ticker):
         return "etf"
     return "a"
+
+
+def market_scope() -> frozenset[str] | None:
+    """读取 ``MARKET`` 环境变量（今日流程市场范围），返回允许的市场键集合。
+
+    与 ``flow_runner.py --market`` 同源同义：``daily_flow.sh`` 默认导出
+    ``MARKET=a``，脚本据此把股票池收窄到 A 股（港股/ETF/北交所数据不进入
+    选股逻辑）；``MARKET=all`` 或未设置时返回 ``None``（不过滤，保持独立
+    运行兼容）。支持逗号分隔多市场（如 ``a,hk``）。
+
+    Returns:
+        允许的市场键集合（``{"a"}`` / ``{"hk"}`` / ...）；``None`` 表示不过滤。
+    """
+    raw = os.getenv("MARKET", "").strip().lower()
+    if not raw or raw == "all":
+        return None
+    keys = {part.strip() for part in raw.split(",") if part.strip()}
+    keys &= {"a", "hk", "etf", "bse"}
+    return frozenset(keys) if keys else None
 
 
 def normalize_ticker_key(ticker: str) -> str:

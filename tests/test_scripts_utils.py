@@ -25,11 +25,12 @@ class TestGetProviderChain:
     """Provider chain logic tests."""
 
     def test_sh_ticker(self) -> None:
-        # 沪深普通股走 akshare 唯一源（其余源在当前网络环境下均不可用）
-        assert get_provider_chain("sh.600519") == ["akshare"]
+        # 沪深普通股按 configs/providers.yaml：baostock 优先（前复权基准稳定），
+        # tonghuashun 兜底（限流/黑名单时自动降级），akshare 最后
+        assert get_provider_chain("sh.600519") == ["baostock", "tonghuashun", "akshare"]
 
     def test_sz_ticker(self) -> None:
-        assert get_provider_chain("sz.000001") == ["akshare"]
+        assert get_provider_chain("sz.000001") == ["baostock", "tonghuashun", "akshare"]
 
     def test_sh_etf_ticker(self) -> None:
         """沪市 ETF（51/58 开头）走 etf 段，baostock 置首。"""
@@ -249,3 +250,34 @@ class TestGetAllTickers:
             mock_connect.side_effect = sqlite3.OperationalError("no such file")
             with pytest.raises(sqlite3.OperationalError):
                 get_all_tickers()
+
+    def test_market_a_filters_non_a(self) -> None:
+        """MARKET=a（今日流程默认）时仅返回 A 股，港股/ETF/北交所被过滤。"""
+        from scripts._utils.ticker import market_scope
+
+        assert market_scope() is None  # 基线：未设置时不过滤
+        with patch.dict("os.environ", {"MARKET": "a"}):
+            assert market_scope() == frozenset({"a"})
+            with patch("scripts._utils.sqlite3.connect") as mock_connect:
+                mock_conn = mock_connect.return_value
+                mock_conn.execute.return_value.fetchall.return_value = [
+                    ("sh.600519",),
+                    ("sz.000001",),
+                    ("hk.00700",),
+                    ("sh.510300",),
+                    ("bj.920001",),
+                ]
+                result = get_all_tickers()
+            assert result == ["sh.600519", "sz.000001"]
+
+    def test_market_all_keeps_everything(self) -> None:
+        """MARKET=all 时返回全部（独立运行兼容）。"""
+        with patch.dict("os.environ", {"MARKET": "all"}):
+            with patch("scripts._utils.sqlite3.connect") as mock_connect:
+                mock_conn = mock_connect.return_value
+                mock_conn.execute.return_value.fetchall.return_value = [
+                    ("sh.600519",),
+                    ("hk.00700",),
+                ]
+                result = get_all_tickers()
+            assert result == ["hk.00700", "sh.600519"]

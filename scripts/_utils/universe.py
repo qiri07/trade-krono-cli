@@ -47,14 +47,21 @@ def get_sqlite_conn(db_path: Path | str | None = None, readonly: bool = False) -
 def get_all_tickers() -> list[str]:
     """从 SQLite 缓存数据库读取所有不重复的 ticker 列表。
 
+    ``MARKET=a``（今日流程默认）时仅返回 A 股 ticker，港股/ETF/北交所
+    不进入选股逻辑；``MARKET=all`` 或未设置时返回全部（独立运行兼容）。
+
     Returns:
         按字母序排序的 ticker 列表。
     """
     from scripts._utils.metadata import get_cache_db_path
+    from scripts._utils.ticker import market_key, market_scope
 
     conn = get_sqlite_conn(get_cache_db_path())
     tickers = [r[0] for r in conn.execute("SELECT DISTINCT ticker FROM kline_cache").fetchall()]
     conn.close()
+    scope = market_scope()
+    if scope is not None:
+        tickers = [t for t in tickers if market_key(t) in scope]
     return sorted(tickers)
 
 

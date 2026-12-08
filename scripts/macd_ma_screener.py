@@ -48,6 +48,7 @@ from scripts._utils import (
     is_st_name,
     normalize_ticker_key,
 )
+from scripts._utils.ticker import market_key, market_scope
 from scripts.indicators import calc_ma as _indicators_calc_ma
 from scripts.indicators import calc_macd_dif as _indicators_calc_macd_dif
 from scripts.stock_name_cache import resolve_stock_names
@@ -319,6 +320,10 @@ def _scan_all(
         "SELECT ticker, data FROM kline_cache WHERE ticker NOT LIKE 'bj.%' AND ticker NOT LIKE 'hk.%'"
     ).fetchall()
     conn.close()
+    # 今日流程 MARKET=a 时剔除 ETF（默认保留 ETF 纯技术面参与，与 get_astock_tickers 口径一致）
+    scope = market_scope()
+    if scope is not None:
+        rows = [(t, d) for t, d in rows if market_key(t) in scope]
 
     results: list[dict[str, object]] = []
     skipped: dict[str, int] = defaultdict(int)
