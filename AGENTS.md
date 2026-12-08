@@ -54,6 +54,9 @@ outputs/            # 运行结果：缓存、报告、日志（部分已 gitign
 ```
 
 ## 核心流程
+0. **市场范围**：「执行今日流程」默认仅 A 股——`bash scripts/daily_flow.sh` 等价于
+   `flow_runner.py run --all --market a`，自动过滤港股（sync_hk/metadata_hk/hk_screen）
+   与 ETF（sync_etf）step；需全市场时显式 `MARKET=all bash scripts/daily_flow.sh`
 1. **数据同步**：同步股票/ETF/港股行情与基本面元数据
 2. **股票池过滤**：剔除 ST / 北交所 / 港股 / ETF / 停牌 / 低价 / 次新 / 低流动性 / 小市值
 3. **多维选股**：巴菲特筛选、三线共振、多头排列、双均线金叉、启动信号、MACD+均线等
@@ -94,7 +97,7 @@ outputs/            # 运行结果：缓存、报告、日志（部分已 gitign
 | export_obsidian | 每日结果导出到 Obsidian 知识库（export_obsidian_results.py） | combined | 是 | 600 |
 | review_monthly | 近 1 月上榜次数 Top 10 回顾 + 飞书推送（review_monthly_screen.py） | combined | 是 | 600 |
 
-步骤启用受环境变量控制：`NO_SYNC`（A 股/港股基础同步）、`SKIP_HK`（港股元数据与筛选）、`EXPORT`（共享导出）、`NO_PUSH`/`DRY_RUN`（飞书推送与干跑）。`czsc`/`hk_screen` 命令中通过 `expected_trading_day()` 传入 `--date`。所有选股步骤默认飞书推送结果，设置 `NO_PUSH=1` 可统一关闭。
+步骤启用受环境变量控制：`NO_SYNC`（A 股/港股基础同步）、`SKIP_HK`（港股元数据与筛选）、`EXPORT`（共享导出）、`NO_PUSH`/`DRY_RUN`（飞书推送与干跑）、`MARKET`（市场范围：`a` 仅 A 股【「今日流程」默认】/ `hk` 仅港股 / `all` 全部）。每个 step 注册了 `market` 标签（all/a/hk/etf），`--market a` 保留 `market in {"all","a"}` 的 step。`czsc`/`hk_screen` 命令中通过 `expected_trading_day()` 传入 `--date`。所有选股步骤默认飞书推送结果，设置 `NO_PUSH=1` 可统一关闭。
 
 ## 关键规则
 1. 所有命令使用 `uv run` 前缀，禁止裸 `python` / `pytest`

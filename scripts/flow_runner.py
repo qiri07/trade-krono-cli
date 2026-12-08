@@ -17,6 +17,8 @@
   uv run python scripts/flow_runner.py run --all --disable intraday
   uv run python scripts/flow_runner.py run --all --disable backup   # 关闭统一备份（下游各自备份）
   uv run python scripts/flow_runner.py run --all --dry-run
+  uv run python scripts/flow_runner.py run --all --market a          # 仅 A 股（过滤港股/ETF step）
+  uv run python scripts/flow_runner.py run --all --market hk         # 仅港股（含通用 step）
 
 备份策略：`--all` 时由首个 `backup` step 统一做一次前置备份，`sync` / `sync_etf`
 会自动追加 `--no-backup`，避免一轮流程重复拷贝 ~1.1 GB 的 pipeline_cache.db；
@@ -181,13 +183,17 @@ def _suppress_auto_backup(step: Step) -> Step:
 def resolve_enabled_steps(
     enable: list[str] | None = None,
     disable: list[str] | None = None,
+    market: str = "all",
 ) -> list[Step]:
-    """根据 --enable/--disable 计算最终要执行的 step 列表。
+    """根据 --enable/--disable/--market 计算最终要执行的 step 列表。
 
     规则：
       · 默认纳入 `enabled_by_default=True` 的 step
       · `--enable X` 强制纳入 X（即使默认禁用）
       · `--disable X` 强制排除 X
+      · `--market a/hk/all` 按市场过滤：保留 market in {"all", <目标市场>} 的
+        step（"all" 为通用 step，任何市场都执行）；`--market a` 即「今日流程」
+        口径，过滤掉 sync_hk/metadata_hk/hk_screen/sync_etf 等港股/ETF step
       · 按 depends_on 拓扑序执行
     """
     enable_set = set(enable or [])
@@ -197,6 +203,10 @@ def resolve_enabled_steps(
     selected: dict[str, Step] = {}
     for s in STEPS:
         if s.name in disable_set:
+            continue
+        # 市场过滤：--market all 保留全部；--market a/hk 仅保留
+        # market in {"all", <目标市场>} 的 step（"all" 为通用 step，任何市场都执行）
+        if market != "all" and s.market not in ("all", market):
             continue
         if s.enabled_by_default or s.name in enable_set:
             selected[s.name] = s
@@ -285,6 +295,7 @@ def cmd_run(
     strict: bool = False,
     resume: bool = False,
     force: bool = False,
+    market: str = "all",
 ) -> int:
     """run 子命令：单步或全量拓扑分层并行。
 
@@ -299,7 +310,7 @@ def cmd_run(
     自动追加 `--no-backup`，保证一轮流程只做一次前置备份。
     """
     if all_steps:
-        targets = resolve_enabled_steps(enable=enable, disable=disable)
+        targets = resolve_enabled_steps(enable=enable, disable=disable, market=market)
         if not targets:
             print("没有可执行的 step（全部被禁用？）")
             return 1
@@ -541,6 +552,15 @@ def build_arg_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="强制执行所有步骤（即使今日增量数据 < 5000 也执行选股步骤）",
     )
+    p_run.add_argument(
+        "--market",
+        choices=["a", "hk", "all"],
+        default="all",
+        help=(
+            "市场过滤：a=仅 A 股（过滤港股/ETF step，「今日流程」默认口径）；"
+            "hk=仅港股；all=全部（默认）"
+        ),
+    )
 
     def _run(args: argparse.Namespace) -> int:
         # --enable/--disable 支持重复传参（append），也支持逗号分隔；统一摊平。
@@ -555,6 +575,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
             strict=args.strict,
             resume=args.resume,
             force=args.force,
+            market=args.market,
         )
 
     p_run.set_defaults(func=_run)

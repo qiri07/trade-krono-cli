@@ -63,6 +63,9 @@ class Step:
     enabled_by_default: bool = True
     depends_on: list[str] = field(default_factory=list)
     timeout: int = DEFAULT_STEP_TIMEOUT_SECONDS
+    # 市场归属：all（通用/不限市场）/ a（仅 A 股）/ hk（港股）/ etf（ETF）。
+    # `--market a` 时仅保留 market in {"all", "a"} 的 step，港股/ETF step 被过滤。
+    market: str = "all"
 
     def to_command_str(self) -> str:
         return " ".join(self.command)
@@ -109,6 +112,7 @@ STEPS: list[Step] = [
         description="ETF K 线同步（etf_history_sync.py，增量）——默认禁用，需 --enable sync_etf 显式开启",
         command=["uv", "run", "python", "scripts/etf_history_sync.py"],
         enabled_by_default=False,
+        market="etf",
         depends_on=["sync", "kline_repair"],
         timeout=7200,
     ),
@@ -332,6 +336,7 @@ STEPS: list[Step] = [
             expected_trading_day(),
         ],
         enabled_by_default=False,
+        market="hk",
         depends_on=["check", "backup"],
         timeout=7200,
     ),
@@ -340,6 +345,7 @@ STEPS: list[Step] = [
         description="港股基本面元数据刷新（fetch_hk_metadata.py，按 TTL 增量）",
         command=["uv", "run", "python", "scripts/fetch_hk_metadata.py"],
         enabled_by_default=not SKIP_HK,
+        market="hk",
         depends_on=["sync_hk"],
         timeout=7200,
     ),
@@ -356,6 +362,7 @@ STEPS: list[Step] = [
             *(["--no-push"] if PUSH_FLAG == 0 else []),
         ],
         enabled_by_default=not SKIP_HK,
+        market="hk",
         depends_on=["sync_hk", "metadata_hk"],
         timeout=1800,
     ),

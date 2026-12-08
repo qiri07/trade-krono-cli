@@ -2,7 +2,8 @@
 # daily_flow.sh — 一键执行每日投研流程（薄壳，实际调度在 scripts/flow_runner.py）
 #
 # 用法（与历史保持兼容，env flag 透传给 flow_runner）：
-#   bash scripts/daily_flow.sh                 # 默认：全部启用 step 串行（export 默认禁用）
+#   bash scripts/daily_flow.sh                 # 默认：仅 A 股 step（「今日流程」口径，港股/ETF 已过滤）
+#   MARKET=all bash scripts/daily_flow.sh      # 全市场（含港股/ETF step）
 #   DRY_RUN=1 bash scripts/daily_flow.sh       # 只打印不执行
 #   NO_PUSH=1 bash scripts/daily_flow.sh        # 跳过飞书推送（PUSH_FLAG=0）
 #   NO_SYNC=1 bash scripts/daily_flow.sh        # 跳过数据同步类 step
@@ -29,9 +30,12 @@ export SKIP_HK="${SKIP_HK:-0}"
 export EXPORT="${EXPORT:-0}"
 export RESUME="${RESUME:-0}"
 export FORCE="${FORCE:-0}"
+# 市场范围：a=仅 A 股（「今日流程」默认口径，过滤港股/ETF step）；
+# hk=仅港股；all=全部。显式传 MARKET=all 可恢复全市场。
+export MARKET="${MARKET:-a}"
 
 # 默认 DRY_RUN=1 时走 dry-run；否则按 env 决定
-RUN_ARGS=(run --all)
+RUN_ARGS=(run --all --market "$MARKET")
 [ "$DRY_RUN" = "1" ] && RUN_ARGS+=(--dry-run)
 [ "$RESUME" = "1" ] && RUN_ARGS+=(--resume)
 [ "$FORCE" = "1" ] && RUN_ARGS+=(--force)

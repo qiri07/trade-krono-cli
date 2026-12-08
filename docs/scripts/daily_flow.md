@@ -2,15 +2,23 @@
 
 ## 作用
 
-一键执行每日投研流程。**本脚本已重构为薄壳**——内部不再内联各步骤命令，而是透传 env flag 并调用 `scripts/flow_runner.py run --all`，由统一 step 注册表（`flow_runner.py`）实际调度 13 个步骤。
+一键执行每日投研流程。**本脚本已重构为薄壳**——内部不再内联各步骤命令，而是透传 env flag 并调用 `scripts/flow_runner.py run --all --market a`，由统一 step 注册表（`flow_runner.py`）实际调度步骤。
+
+**默认仅 A 股**（`--market a`）：港股（`sync_hk`/`metadata_hk`/`hk_screen`）与 ETF（`sync_etf`）step 自动过滤；需全市场时 `MARKET=all bash scripts/daily_flow.sh`。
 
 完整 step 说明、CLI 参数、典型场景见 `docs/flow_runner_guide.md`。
 
 ## 用法
 
 ```bash
-# 全量串行（默认 12 个 step；export 默认禁用）
+# 今日流程（默认仅 A 股 step；export 默认禁用）
 bash scripts/daily_flow.sh
+
+# 全市场（含港股/ETF step）
+MARKET=all bash scripts/daily_flow.sh
+
+# 仅港股（含通用 step）
+MARKET=hk bash scripts/daily_flow.sh
 
 # 只打印不执行（dry-run）
 DRY_RUN=1 bash scripts/daily_flow.sh
@@ -40,15 +48,19 @@ NO_SYNC=1 SKIP_ETF=1 DRY_RUN=1 bash scripts/daily_flow.sh
 | `NO_SYNC` | 0 | =1 时跳过 `sync`/`sync_etf`/`metadata` | `--disable sync,sync_etf,metadata` |
 | `SKIP_ETF` | 0 | =1 时跳过 `sync_etf` | `--disable sync_etf` |
 | `EXPORT` | 0 | =1 时启用 `export` step | `--enable export` |
+| `MARKET` | a | 市场范围：`a` 仅 A 股（过滤港股/ETF step）/ `hk` 仅港股 / `all` 全部 | `--market a/hk/all` |
 
 > 这些 flag 在 `flow_runner.py` 模块加载时读取，由 `daily_flow.sh` 的 `export` 行透传，无需在命令行额外指定。
 
 ## 执行顺序
 
 ```
-check → sync → sync_etf → metadata → buffett → resonance → multi_head
-→ whitelist → double_ma → macd_ma → combined → review_monthly → intraday
+backup → check → sync → kline_repair → metadata → universe
+→ buffett / resonance / multi_head / whitelist_alert / double_ma / macd_ma
+→ czsc / intraday / sixdim / fivemust / launch_signal（同层并行）
+→ whitelist → combined → export_obsidian / review_monthly
                                       [→ export（需开启）]
+                                      [港股链路：sync_hk → metadata_hk → hk_screen（仅 MARKET=all）]
 ```
 
 `flow_runner.py` 按 `depends_on` 拓扑序执行，单步失败默认「记录但继续」，`--strict` 时首错即停。
@@ -58,8 +70,8 @@ check → sync → sync_etf → metadata → buffett → resonance → multi_hea
 `daily_flow.sh` 本质上就是下面这行的简写：
 
 ```bash
-uv run python scripts/flow_runner.py run --all
-# 加 --dry-run（DRY_RUN=1 时）/ --enable export（EXPORT=1 时）等
+uv run python scripts/flow_runner.py run --all --market a
+# 加 --dry-run（DRY_RUN=1 时）/ --enable export（EXPORT=1 时）/ --market all（全市场）等
 ```
 
 需要单独跑某一步、或临时增删 step 时，直接用 `flow_runner.py` 更灵活：

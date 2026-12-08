@@ -1483,7 +1483,7 @@ InvestmentDecision(signal, confidence, expected_return, thesis, risks, ...)
                   combined_intersection_YYYYMMDD.md 报告；AI 核实 + 飞书汇总卡片 + 逐只卡片）
 
 
-执行入口：bash scripts/daily_flow.sh → 调度 uv run python scripts/flow_runner.py run --all
+执行入口：bash scripts/daily_flow.sh → 调度 uv run python scripts/flow_runner.py run --all --market a（默认仅 A 股，港股/ETF step 已过滤；MARKET=all 恢复全市场）
 本次将执行的 Step（默认开启，按依赖序）：
  1. check — 数据现状检查 + 补拉计划
  2. sync — K 线增量补拉（fill_missing_and_today.py）

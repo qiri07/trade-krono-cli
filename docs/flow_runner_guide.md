@@ -36,6 +36,12 @@ uv run python scripts/flow_runner.py run --all
 
 # dry-run 预览（只打印命令，不实际执行）
 uv run python scripts/flow_runner.py run --all --dry-run
+
+# 仅 A 股（「今日流程」默认口径，过滤港股/ETF step）
+uv run python scripts/flow_runner.py run --all --market a
+
+# 仅港股（含通用 step）
+uv run python scripts/flow_runner.py run --all --market hk
 ```
 
 ---
@@ -107,6 +113,7 @@ env flag 在 `flow_runner.py` 模块加载时读取，修改后需重新 `uv run
 
 - **`--all` 默认行为**：按依赖拓扑序串行执行，单步失败「记录但继续」（返回码 1）。
 - **`--all --strict`**：首错即停，立即返回该步退出码。
+- **`--market a/hk/all`**：按 step 注册的市场标签过滤。`a` 仅保留 `market in {"all","a"}` 的 step（过滤 `sync_hk`/`metadata_hk`/`hk_screen`/`sync_etf`），即「今日流程」默认口径；`all` 保留全部。
 - **单步 `--step X`**：只执行 X，不影响其他 step。
 - 每步的退出码非 0 时，`flow_runner` 打印 `✗ [step] 失败（exit N）`，但不中断后续（非 strict 模式）。
 
