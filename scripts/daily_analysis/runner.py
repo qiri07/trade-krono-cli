@@ -118,6 +118,7 @@ def run_analysis(date: str, tickers_str: str, push: int = 1) -> None:
 
     summary_content = "\n".join(summary_lines)
 
+    ok = False
     if push:
         ok = push_feishu(
             "daily",

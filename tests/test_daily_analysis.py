@@ -15,6 +15,7 @@ from scripts.daily_analysis import (
     analyze_stock,
     get_kline,
 )
+from scripts.daily_analysis.runner import run_analysis
 
 
 class TestExtractJson:
@@ -748,3 +749,40 @@ class TestBuildStockCard:
         assert "MA10=45.0" in card
         assert "MA20=44.0" in card
         assert "42.0 ~ 47.0" in card
+
+
+class TestRunAnalysisPushZero:
+    """run_analysis(push=0)：不推送时不得抛 UnboundLocalError（回归：ok 未初始化）。"""
+
+    @patch("scripts.daily_analysis.runner.push_feishu")
+    @patch("scripts.daily_analysis.runner.analyze_stock")
+    @patch("scripts.daily_analysis.runner.consume_universe")
+    @patch("scripts.daily_analysis.runner._filter_bse_st")
+    @patch("scripts.daily_analysis.runner.check_data_freshness")
+    def test_push_zero_no_unbound_local(
+        self,
+        mock_freshness: object,
+        mock_filter: object,
+        mock_universe: object,
+        mock_analyze: object,
+        mock_push: object,
+    ) -> None:
+        mock_freshness.return_value = "fresh"
+        mock_filter.side_effect = lambda xs: xs
+        mock_universe.side_effect = lambda xs, *a, **k: xs
+        mock_analyze.return_value = {
+            "status": "ok",
+            "ticker": "sh.600519",
+            "name": "贵州茅台",
+            "score": 80.0,
+            "trend": "多头排列",
+            "ma_signal": "多头排列✅",
+            "vol_signal": "放量",
+            "change": 1.23,
+            "exrights": False,
+            "valuation_score": 75.0,
+            "buy_price_suggested": 1700.0,
+        }
+        # push=0：不得抛 UnboundLocalError，也不得调用 push_feishu
+        run_analysis(date="2026-12-07", tickers_str="600519", push=0)
+        mock_push.assert_not_called()
