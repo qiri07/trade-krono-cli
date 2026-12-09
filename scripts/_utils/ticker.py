@@ -55,6 +55,33 @@ def is_etf_ticker(ticker: str) -> bool:
     return False
 
 
+# ── A 股股票代码段 ──────────────────────────────────────────────────────
+# 沪市主板 600/601/603/605、科创板 688/689；深市主板 000/001/002/003、创业板 300/301。
+# 其余（可转债 123、指数 399/000、基金 15x/16x/18x/50x/52x 等）均非股票。
+A_SHARE_STOCK_PREFIXES: dict[str, tuple[str, ...]] = {
+    "sh": ("600", "601", "603", "605", "688", "689"),
+    "sz": ("000", "001", "002", "003", "300", "301"),
+}
+
+
+def is_a_share_stock(ticker: str) -> bool:
+    """判断 ticker 是否为 A 股股票代码（排除可转债、指数、基金等）。
+
+    Args:
+        ticker: 带交易所前缀的 ticker，如 "sh.600519"、"sz.000001"。
+
+    Returns:
+        True 表示该 ticker 是 A 股股票代码。
+    """
+    if "." not in ticker:
+        return False
+    prefix, code = ticker.split(".", 1)
+    prefixes = A_SHARE_STOCK_PREFIXES.get(prefix)
+    if prefixes is None:
+        return False
+    return any(code.startswith(p) for p in prefixes)
+
+
 def market_key(ticker: str) -> str:
     """把 ticker 归类为市场键（各数据同步脚本统一引用，避免各自维护一套判断）。
 
@@ -71,7 +98,9 @@ def market_key(ticker: str) -> str:
         return "bse"
     if is_etf_ticker(ticker):
         return "etf"
-    return "a"
+    if is_a_share_stock(ticker):
+        return "a"
+    return "invalid"
 
 
 def market_scope() -> frozenset[str] | None:

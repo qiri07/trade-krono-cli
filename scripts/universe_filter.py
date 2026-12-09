@@ -827,7 +827,7 @@ def build_universe(
             key = market_key(ticker)
             if key in ("hk", "bse", "etf"):
                 rejected.setdefault(key, []).append(ticker)
-            elif key == "a" and len(ticker.split(".")[-1]) == 6:
+            elif key == "a":
                 a_tickers.append(ticker)
             else:
                 rejected.setdefault("invalid_code", []).append(ticker)
@@ -836,6 +836,7 @@ def build_universe(
             f"📊 前置股票池：缓存 {len(all_tickers)} 只，A股候选 {len(a_tickers)} 只，"
             f"按市场剔除 港股 {len(rejected.get('hk', []))} / 北交所 {len(rejected.get('bse', []))}"
             f" / ETF {len(rejected.get('etf', []))}"
+            f" / 无效代码 {len(rejected.get('invalid_code', []))}"
         )
 
         if quotes is None:
