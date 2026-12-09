@@ -91,6 +91,21 @@ STEPS: list[Step] = [
         enabled_by_default=True,
     ),
     Step(
+        name="sync_tdx",
+        description="检查本地通达信数据并导入转 QFQ（若可用，sync_tdx_local.py）",
+        command=[
+            "uv",
+            "run",
+            "python",
+            "scripts/sync_tdx_local.py",
+            "--apply",
+        ],
+        enabled_by_default=not NO_SYNC,
+        depends_on=["check", "backup"],
+        timeout=3600,
+        market="a",
+    ),
+    Step(
         name="sync",
         description="K 线增量补拉（仅 A 股沪深，fill_missing_and_today.py --markets a）",
         command=[
@@ -104,7 +119,7 @@ STEPS: list[Step] = [
             "a",
         ],
         enabled_by_default=not NO_SYNC,
-        depends_on=["check", "backup"],
+        depends_on=["sync_tdx", "backup"],
         timeout=7200,
     ),
     Step(

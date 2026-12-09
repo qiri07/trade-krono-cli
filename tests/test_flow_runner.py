@@ -466,7 +466,7 @@ class TestCheckpointStaleCleanup:
         monkeypatch.setattr(
             fr,
             "resolve_enabled_steps",
-            lambda **k: [s for s in fr.STEPS if s.name in ("sync", "check", "backup")],
+            lambda **k: [s for s in fr.STEPS if s.name in ("sync_tdx", "sync", "check", "backup")],
         )
 
         assert fr.cmd_run(step=None, all_steps=True, resume=False) == 0
@@ -491,7 +491,7 @@ class TestCheckpointStaleCleanup:
         monkeypatch.setattr(
             fr,
             "resolve_enabled_steps",
-            lambda **k: [s for s in fr.STEPS if s.name in ("check", "sync", "backup")],
+            lambda **k: [s for s in fr.STEPS if s.name in ("sync_tdx", "check", "sync", "backup")],
         )
 
         fr.cmd_run(step=None, all_steps=True, resume=False)
@@ -561,7 +561,7 @@ class TestUnifiedBackup:
         monkeypatch.setattr(
             fr,
             "resolve_enabled_steps",
-            lambda **k: [s for s in fr.STEPS if s.name in ("sync", "sync_etf", "check", "backup", "kline_repair")],
+            lambda **k: [s for s in fr.STEPS if s.name in ("sync_tdx", "sync", "sync_etf", "check", "backup", "kline_repair")],
         )
 
         assert fr.cmd_run(step=None, all_steps=True, force=True) == 0
@@ -612,7 +612,7 @@ class TestUnifiedBackup:
         monkeypatch.setattr(
             fr,
             "resolve_enabled_steps",
-            lambda **k: [s for s in fr.STEPS if s.name in ("sync", "check")],
+            lambda **k: [s for s in fr.STEPS if s.name in ("sync_tdx", "sync", "check")],
         )
 
         assert fr.cmd_run(step=None, all_steps=True, resume=True) == 0
