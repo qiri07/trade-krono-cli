@@ -6,11 +6,17 @@
 - 则调用 import_tdx_day.py 导入原始数据 + convert_tdx_to_qfq.py 转前复权
 - 输出已处理的 ticker 列表到 JSON，供后续 sync 步骤跳过
 
-若本地数据不可用或不够新，直接退出（exit 0），由后续 sync 步骤走联网数据源。
+全量补齐模式（--full-backfill）：
+- 本地 TDX 已拉取自 2000 年开始的 A 股全量数据
+- 对比项目缓存中 adjustflag='0' 的最早日期，若缓存为空或最早日期晚于
+  --start-date（缺省 2000-01-01），则从 TDX 导入从起始日期开始的全量数据，
+  并转前复权，用于补齐项目缓存的早期历史数据
 
+若本地数据不可用或不够新，直接退出（exit 0），由后续 sync 步骤走联网数据源。
 用法：
-    uv run python scripts/sync_tdx_local.py                     # dry-run，只体检不写库
-    uv run python scripts/sync_tdx_local.py --apply             # 实际导入并转换
+    uv run python scripts/sync_tdx_local.py                                          # dry-run，只体检不写库
+    uv run python scripts/sync_tdx_local.py --apply                                  # 实际导入并转换（仅增量/最新）
+    uv run python scripts/sync_tdx_local.py --apply --full-backfill --start-date 2000-01-01  # 全量补齐到 2000 年
     uv run python scripts/sync_tdx_local.py --apply --vipdoc-dir /path/to/vipdoc
 """
 
@@ -28,7 +34,8 @@ from loguru import logger
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from scripts._utils import expected_trading_day
 from scripts.convert_tdx_to_qfq import convert_tdx_to_qfq
-from scripts.import_tdx_day import discover_tickers, parse_day_file
+from scripts.import_tdx_day import discover_tickers, import_tdx_day, parse_day_file
+from trade_krono_cli.cache import Cache
 from trade_krono_cli.logger import setup_logger
 
 # 默认通达信 vipdoc 目录
@@ -37,6 +44,8 @@ _DEFAULT_VIPDOC_DIR = Path("/home/onai/.local/share/tdxcfv/drive_c/tc/vipdoc")
 _SAMPLE_PER_MARKET = 5
 # 结果输出文件
 _OUTPUT_FILE = Path("outputs/results/tdx_sync_result.json")
+# 全量补齐缺省起始日期
+_DEFAULT_BACKFILL_START = "2000-01-01"
 
 
 def _get_tdx_latest_date(vipdoc_dir: Path, markets: list[str]) -> str | None:
@@ -94,6 +103,107 @@ def _is_tdx_fresh(vipdoc_dir: Path, expected_date: str, tolerance_days: int = 1)
         return False, latest
 
 
+def _get_cache_earliest_date(cache: Cache, ticker: str) -> str | None:
+    """查询缓存中 adjustflag='0' 的最早日期。
+
+    返回该 ticker 在 kline_cache 中原始不复权数据的最早 start 日期。
+    若无任何记录则返回 None。
+    """
+    row = cache._query_one(
+        "SELECT MIN(start) FROM kline_cache WHERE ticker=? AND freq='d' AND adjustflag='0'",
+        (ticker,),
+    )
+    if row and row[0]:
+        return row[0]
+    return None
+
+
+def _need_full_backfill(cache: Cache, ticker: str, start_date: str) -> bool:
+    """判断是否需要全量补齐。
+
+    缓存为空，或缓存最早日期晚于 start_date（即缺少 start_date 及更早数据），
+    均视为需要补齐。
+    """
+    earliest = _get_cache_earliest_date(cache, ticker)
+    if earliest is None:
+        return True
+    return earliest > start_date
+
+
+def _full_backfill_to_start_date(
+    vipdoc_dir: Path,
+    apply: bool,
+    markets: list[str],
+    start_date: str,
+    tickers: list[str] | None = None,
+) -> dict[str, int]:
+    """全量补齐：对比项目缓存，将缺少 start_date 及更早数据的 ticker 从 TDX 导入并转 QFQ。
+
+    仅处理 TDX 本地有 .day 文件且缓存缺失/过晚的 ticker。
+    """
+    cache = Cache()
+    try:
+        # 发现 TDX 中所有可用的 ticker
+        all_tdx: list[tuple[str, Path]] = []
+        for m in markets:
+            all_tdx.extend(discover_tickers(vipdoc_dir, m))
+
+        if tickers:
+            ticker_set = set(tickers)
+            all_tdx = [(t, p) for t, p in all_tdx if t in ticker_set]
+
+        # 筛选出需要补齐的 ticker
+        todo: list[tuple[str, Path]] = []
+        already_ok: list[str] = []
+        for ticker, file_path in all_tdx:
+            if _need_full_backfill(cache, ticker, start_date):
+                todo.append((ticker, file_path))
+            else:
+                already_ok.append(ticker)
+
+        if not todo:
+            logger.info(f"全量补齐：全部 {len(all_tdx)} 只 ticker 缓存已满足 {start_date} 起点，无需补齐")
+            return {"imported": 0, "converted": 0, "skipped": len(already_ok), "failed": 0}
+
+        logger.info(
+            f"全量补齐：共 {len(all_tdx)} 只 TDX ticker，需补齐 {len(todo)} 只，已满足 {len(already_ok)} 只"
+        )
+
+        todo_tickers = [t for t, _ in todo]
+
+        if not apply:
+            logger.info(f"[dry-run] 全量补齐将导入并转 {len(todo)} 只 ticker，起始日期 {start_date}")
+            return {"imported": len(todo), "converted": len(todo), "skipped": len(already_ok), "failed": 0}
+
+        # 1. 从 TDX 导入原始不复权数据
+        raw_stats = import_tdx_day(
+            vipdoc_dir=vipdoc_dir,
+            market="a" if len(markets) == 3 else markets[0],
+            apply=True,
+            tickers=todo_tickers,
+        )
+        logger.info(f"TDX 全量原始导入: {raw_stats}")
+
+        # 2. 转前复权（overwrite 确保用本地 TDX 数据覆盖旧的缺口数据）
+        qfq_stats = convert_tdx_to_qfq(
+            cache=cache,
+            apply=True,
+            market="a" if len(markets) == 3 else markets[0],
+            tickers=todo_tickers,
+            mode="overwrite",
+        )
+        logger.info(f"TDX 全量前复权转换: {qfq_stats}")
+
+        return {
+            "imported": raw_stats["imported"],
+            "converted": qfq_stats["imported"],
+            "skipped": raw_stats["skipped"] + qfq_stats["skipped"] + len(already_ok),
+            "failed": raw_stats["failed"] + qfq_stats["failed"],
+        }
+    finally:
+        cache.close()
+
+
 def _import_tdx_and_convert(
     vipdoc_dir: Path,
     apply: bool,
@@ -113,8 +223,6 @@ def _import_tdx_and_convert(
         return {"imported": total, "converted": total, "skipped": 0, "failed": 0}
 
     # 1. 导入原始数据
-    from scripts.import_tdx_day import import_tdx_day
-
     raw_stats = import_tdx_day(
         vipdoc_dir=vipdoc_dir,
         market="a" if len(markets) == 3 else markets[0],
@@ -183,8 +291,20 @@ def sync_tdx_local(
     tolerance_days: int = 1,
     markets: list[str] | None = None,
     tickers: list[str] | None = None,
+    full_backfill: bool = False,
+    start_date: str = _DEFAULT_BACKFILL_START,
 ) -> int:
-    """主流程入口。返回 exit code（0=成功/跳过，非0=失败）。"""
+    """主流程入口。返回 exit code（0=成功/跳过，非0=失败）。
+
+    Args:
+        vipdoc_dir: 通达信 vipdoc 目录路径。
+        apply: 是否实际写入缓存，False 时仅 dry-run。
+        tolerance_days: TDX 数据新鲜度容忍天数。
+        markets: 市场列表，缺省 ["sh", "sz", "bj"]。
+        tickers: 只处理指定股票列表，None 时处理全部。
+        full_backfill: 是否启用全量补齐模式（补齐到 start_date）。
+        start_date: 全量补齐的起始日期，缺省 "2000-01-01"。
+    """
     setup_logger()
 
     expected = expected_trading_day()
@@ -195,8 +315,38 @@ def sync_tdx_local(
         logger.info(f"TDX vipdoc 目录不存在: {vipdoc_dir}，跳过本地同步，走联网数据源")
         return 0
 
-    # 2. 检查数据新鲜度
     target_markets = markets or ["sh", "sz", "bj"]
+
+    # 2. 全量补齐模式：对比项目缓存，补齐缺少 start_date 及更早数据的 ticker
+    if full_backfill:
+        logger.info(f"🔄 全量补齐模式：起始日期 {start_date}")
+        stats = _full_backfill_to_start_date(
+            vipdoc_dir=vipdoc_dir,
+            apply=apply,
+            markets=target_markets,
+            start_date=start_date,
+            tickers=tickers,
+        )
+        handled = _get_tdx_handled_tickers(vipdoc_dir, target_markets, tickers)
+        if apply and handled:
+            _update_sync_plan(handled)
+        result = {
+            "status": "success" if stats["failed"] == 0 else "partial",
+            "mode": "full_backfill",
+            "start_date": start_date,
+            "expected_date": expected,
+            "tdx_latest_date": None,
+            "markets": target_markets,
+            "stats": stats,
+            "handled_tickers": handled,
+            "applied": apply,
+        }
+        _OUTPUT_FILE.parent.mkdir(parents=True, exist_ok=True)
+        _OUTPUT_FILE.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
+        logger.info(f"结果已写入: {_OUTPUT_FILE}")
+        return 0 if stats["failed"] == 0 else 1
+
+    # 3. 增量模式：检查 TDX 数据新鲜度，若足够新则导入最新数据并转 QFQ
     is_fresh, latest = _is_tdx_fresh(vipdoc_dir, expected, tolerance_days)
     if not is_fresh:
         logger.info(f"TDX 数据不够新（最新: {latest}，期望: {expected}），跳过本地同步，走联网数据源")
@@ -204,7 +354,6 @@ def sync_tdx_local(
 
     logger.info(f"✅ TDX 数据新鲜（最新: {latest} >= {expected} - {tolerance_days}天），开始本地导入+转换")
 
-    # 3. 导入并转换
     stats = _import_tdx_and_convert(vipdoc_dir, apply, target_markets, tickers)
 
     # 4. 获取已处理的 ticker 并更新 sync plan
@@ -215,6 +364,7 @@ def sync_tdx_local(
     # 5. 输出结果 JSON
     result = {
         "status": "success" if stats["failed"] == 0 else "partial",
+        "mode": "incremental",
         "expected_date": expected,
         "tdx_latest_date": latest,
         "markets": target_markets,
@@ -258,6 +408,16 @@ def main() -> int:
         default="",
         help='只处理指定股票，逗号分隔',
     )
+    parser.add_argument(
+        "--full-backfill",
+        action="store_true",
+        help="启用全量补齐模式：对比项目缓存，补齐缺少 --start-date 及更早数据的 ticker",
+    )
+    parser.add_argument(
+        "--start-date",
+        default=_DEFAULT_BACKFILL_START,
+        help=f"全量补齐的起始日期（缺省 {_DEFAULT_BACKFILL_START}）",
+    )
     args = parser.parse_args()
 
     target_markets = ["sh", "sz", "bj"] if args.market == "a" else [args.market]
@@ -269,6 +429,8 @@ def main() -> int:
         tolerance_days=args.tolerance_days,
         markets=target_markets,
         tickers=only,
+        full_backfill=args.full_backfill,
+        start_date=args.start_date,
     )
 
 
