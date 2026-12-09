@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 from typing import TYPE_CHECKING
 from unittest.mock import patch
 
@@ -498,3 +499,22 @@ class TestExpectedTradingDay:
 
         assert expected_trading_day(datetime(2026, 11, 7, 18, 0)) == "2026-11-06"
         assert expected_trading_day(datetime(2026, 11, 8, 9, 0)) == "2026-11-06"
+
+    def test_force_date_env_override(self) -> None:
+        """TRADE_KRONO_FORCE_DATE 环境变量强制指定交易日（补跑历史日期）。"""
+        from datetime import datetime
+
+        from scripts._utils import expected_trading_day
+
+        # 未设置时按时间推算
+        with patch.dict("os.environ", {}, clear=False):
+            os.environ.pop("TRADE_KRONO_FORCE_DATE", None)
+            assert expected_trading_day(datetime(2026, 11, 10, 8, 30)) == "2026-11-09"
+
+        # 设置后无视 now 参数直接返回
+        with patch.dict("os.environ", {"TRADE_KRONO_FORCE_DATE": "2026-12-07"}):
+            assert expected_trading_day(datetime(2026, 11, 10, 8, 30)) == "2026-12-07"
+
+        # 空白视为未设置
+        with patch.dict("os.environ", {"TRADE_KRONO_FORCE_DATE": "  "}):
+            assert expected_trading_day(datetime(2026, 11, 10, 8, 30)) == "2026-11-09"

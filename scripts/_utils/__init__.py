@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import sqlite3  # noqa: F401  (重导出：测试 patch scripts._utils.sqlite3.connect 需要)
 import subprocess
 from collections.abc import Callable
@@ -112,8 +113,16 @@ def expected_trading_day(now: datetime | None = None) -> str:
 
     Returns:
         日期字符串，如 ``2026-11-10``。
+
+    Note:
+        ``TRADE_KRONO_FORCE_DATE`` 环境变量可强制指定交易日（YYYY-MM-DD），
+        用于补跑历史日期流程；未设置或为空时按时间推算。
     """
     from datetime import timedelta
+
+    force = os.getenv("TRADE_KRONO_FORCE_DATE", "").strip()
+    if force:
+        return force
 
     current = now or datetime.now()
     day = current.date()
