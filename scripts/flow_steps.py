@@ -155,7 +155,8 @@ STEPS: list[Step] = [
         command=["uv", "run", "python", "scripts/universe_filter.py"],
         enabled_by_default=True,
         depends_on=["metadata"],
-        timeout=7200,
+        # 全量历史回填后单只 BLOB 变大，逐只读取耗时上升；3h 上限防误杀
+        timeout=10800,
     ),
     Step(
         name="buffett",
