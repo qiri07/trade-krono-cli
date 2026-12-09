@@ -18,13 +18,12 @@ import os
 import subprocess
 import sys
 import time
-from datetime import datetime
 from pathlib import Path
 
 # 确保项目根目录在 sys.path 中，使 `from tests.xxx` 能正常工作
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from scripts._utils import check_data_freshness, is_bse_or_hk
+from scripts._utils import check_data_freshness, expected_trading_day, is_bse_or_hk
 from tests.buffett_cache import (
     cache_clean,
     init_cache,
@@ -207,7 +206,7 @@ def main() -> None:
         )
 
         # 4. 写入结果文件
-        date_str = datetime.now().strftime("%Y%m%d")
+        date_str = expected_trading_day().replace("-", "")
         out_path = f"outputs/results/buffett_screen_{date_str}.txt"
         write_result_file(out_path, results_pass, results_fail)
 
