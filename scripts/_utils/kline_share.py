@@ -61,6 +61,7 @@ def get_kline_cached(
     ticker: str,
     db_path: str | None = None,
     date_str: str | None = None,
+    tail_rows: int | None = None,
 ) -> pd.DataFrame | None:
     """从缓存或 SQLite 获取单只股票的日线 DataFrame。
 
@@ -76,6 +77,9 @@ def get_kline_cached(
         缓存数据库路径；None 时使用默认 pipeline_cache.db。
     date_str : str | None
         分析日期（YYYY-MM-DD）。提供时仅保留 <= 该日期的行，并按时间升序返回。
+    tail_rows : int | None
+        仅保留最后 N 行（指标计算只需尾部数据时避免全量反序列化开销的
+        下游处理）；None 时返回全量历史。日期截断先执行，再截尾部。
 
     Returns
     -------
@@ -85,36 +89,46 @@ def get_kline_cached(
     """
     norm = normalize_ticker_key(ticker)
     now = time.time()
+
+    # ── 快速路径：缓存命中（锁内仅字典操作）──
     with _lock:
-        if norm in _cache:
-            cached_ts, df = _cache[norm]
-            # TTL 过期则视为未命中，重新从 SQLite 加载
-            if now - cached_ts > _CACHE_TTL_SECONDS:
-                del _cache[norm]
-                df = _load_from_sqlite(norm, db_path)
-                if df is not None:
-                    _cache[norm] = (now, df)
-            else:
-                # 命中：移动到尾部（最近使用），刷新时间戳
-                _cache.move_to_end(norm)
-                _cache[norm] = (now, df)
+        entry = _cache.get(norm)
+        if entry is not None and now - entry[0] <= _CACHE_TTL_SECONDS:
+            df = entry[1]
+            # 命中：移动到尾部（最近使用），刷新时间戳
+            _cache.move_to_end(norm)
+            _cache[norm] = (now, df)
         else:
-            df = _load_from_sqlite(norm, db_path)
-            if df is not None:
+            if entry is not None:
+                del _cache[norm]  # TTL 过期，移除陈旧条目
+            df = None
+
+    if df is None:
+        # ── 慢路径：SQLite 读取在锁外执行，多线程可真正并行 ──
+        # （_load_from_sqlite 每次自建连接，WAL + busy_timeout 保证并发安全）
+        df = _load_from_sqlite(norm, db_path)
+        if df is None:
+            return None
+        # 双检：并发下另一线程可能已补齐缓存，丢弃本次结果避免重复占内存
+        with _lock:
+            entry = _cache.get(norm)
+            if entry is None or now - entry[0] > _CACHE_TTL_SECONDS:
                 _cache[norm] = (now, df)
                 _evict_expired_and_lru()
 
-    if df is None or df.empty:
+    if df.empty:
         return None
 
-    # 按日期截断（不修改缓存副本）
-    if date_str is not None:
-        df = df.copy()
+    # ── 日期截断 + 尾部截取（锁外执行；产生新副本，不污染缓存）──
+    if date_str is not None or tail_rows is not None:
         ts_col = "timestamps" if "timestamps" in df.columns else "date"
-        df[ts_col] = pd.to_datetime(df[ts_col])
-        df = df[df[ts_col] <= pd.Timestamp(date_str)].sort_values(ts_col).reset_index(drop=True)
+        if ts_col is not None and date_str is not None:
+            df = df[df[ts_col] <= pd.Timestamp(date_str)]
+        if tail_rows is not None and len(df) > tail_rows:
+            df = df.tail(tail_rows)
         if df.empty:
             return None
+        return df.reset_index(drop=True)
 
     return df.copy()
 
@@ -159,6 +173,7 @@ def preload_klines(
     tickers: list[str],
     db_path: str | None = None,
     date_str: str | None = None,
+    tail_rows: int | None = None,
 ) -> dict[str, pd.DataFrame]:
     """批量预加载多只股票的日线到内存缓存。
 
@@ -178,7 +193,9 @@ def preload_klines(
     """
     loaded: dict[str, pd.DataFrame] = {}
     for ticker in tickers:
-        df = get_kline_cached(ticker, db_path=db_path, date_str=date_str)
+        df = get_kline_cached(
+            ticker, db_path=db_path, date_str=date_str, tail_rows=tail_rows
+        )
         if df is not None:
             loaded[normalize_ticker_key(ticker)] = df
     return loaded
