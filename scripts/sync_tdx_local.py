@@ -1,9 +1,12 @@
 """scripts.sync_tdx_local — 检查本地通达信数据并导入转 QFQ（若可用）。
 
 在每日流程 sync 步骤前运行，检查本地通达信 vipdoc 目录是否有最新数据：
-- 读取若干样本 .day 文件的最新日期
+- 读取若干样本 .day 文件的最新日期（仅 A 股样本）
 - 若最新日期 >= 期望交易日（或前一交易日），说明本地数据是最新的
-- 则调用 import_tdx_day.py 导入原始数据 + convert_tdx_to_qfq.py 转前复权
+- 则两阶段导入 A 股并转前复权：
+  Phase 1（优先）补齐今日数据（缓存 end < 期望交易日的 A 股）；
+  Phase 2 补齐缓存中完全无数据的 A 股（早期历史回填走 --full-backfill）
+- 仅导入 A 股（沪深主板/创业板/科创板），ETF/基金/债券/北交所不导入
 - 输出已处理的 ticker 列表到 JSON，供后续 sync 步骤跳过
 
 全量补齐模式（--full-backfill）：
@@ -25,6 +28,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from collections.abc import Callable
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -48,15 +52,22 @@ _OUTPUT_FILE = Path("outputs/results/tdx_sync_result.json")
 _DEFAULT_BACKFILL_START = "2000-01-01"
 
 
-def _get_tdx_latest_date(vipdoc_dir: Path, markets: list[str]) -> str | None:
+def _get_tdx_latest_date(
+    vipdoc_dir: Path,
+    markets: list[str],
+    ticker_filter: Callable[[str], bool] | None = None,
+) -> str | None:
     """抽样检查 TDX 数据的最新日期。
 
     从每个市场随机抽取 _SAMPLE_PER_MARKET 只股票，读取其 .day 文件最后一条记录的日期，
     取所有样本中的最大日期作为 TDX 整体最新日期。
+    ticker_filter 非空时仅统计满足过滤条件的样本（如仅 A 股）。
     """
     latest_dates: list[str] = []
     for market in markets:
         tickers_files = discover_tickers(vipdoc_dir, market)
+        if ticker_filter is not None:
+            tickers_files = [(t, f) for t, f in tickers_files if ticker_filter(t)]
         if not tickers_files:
             logger.debug(f"市场 {market}: 无 .day 文件")
             continue
@@ -79,6 +90,38 @@ def _get_tdx_latest_date(vipdoc_dir: Path, markets: list[str]) -> str | None:
     return max(latest_dates)
 
 
+def _is_a_share_ticker(ticker: str) -> bool:
+    """判断是否 A 股（沪深主板/创业板/科创板）。
+
+    排除 ETF（sh.5*/sz.15*/sz.16*）、基金、债券（sh.1*/sz.1*）与北交所（bj.*）。
+    """
+    market, _, code = ticker.partition(".")
+    if market == "sh":
+        return code.startswith("6")  # 600/601/603/605/688/689
+    if market == "sz":
+        # 000-003 主板/中小板，300/301 创业板；399xxx 为深证指数，不导入
+        return code.startswith("0") or (code.startswith("3") and not code.startswith("399"))
+    return False  # bj 及其他市场不导入
+
+
+def _cache_latest_end(cache: Cache, ticker: str) -> str | None:
+    """查询缓存中该 ticker 的最新 K 线 end 日期（无记录返回 None）。"""
+    row = cache._query_one(
+        "SELECT MAX(end) FROM kline_cache WHERE ticker=? AND freq='d'",
+        (ticker,),
+    )
+    return row[0] if row and row[0] else None
+
+
+def _cache_earliest_start(cache: Cache, ticker: str) -> str | None:
+    """查询缓存中该 ticker 原始不复权数据（adjustflag='0'）的最早 start 日期。"""
+    row = cache._query_one(
+        "SELECT MIN(start) FROM kline_cache WHERE ticker=? AND freq='d' AND adjustflag='0'",
+        (ticker,),
+    )
+    return row[0] if row and row[0] else None
+
+
 def _is_tdx_fresh(vipdoc_dir: Path, expected_date: str, tolerance_days: int = 1) -> tuple[bool, str | None]:
     """判断 TDX 数据是否足够新。
 
@@ -90,8 +133,12 @@ def _is_tdx_fresh(vipdoc_dir: Path, expected_date: str, tolerance_days: int = 1)
     Returns:
         (是否新鲜, TDX最新日期字符串或None)
     """
-    markets = ["sh", "sz", "bj"]
-    latest = _get_tdx_latest_date(vipdoc_dir, markets)
+    markets = ["sh", "sz"]
+    latest = _get_tdx_latest_date(
+        vipdoc_dir,
+        markets,
+        ticker_filter=_is_a_share_ticker,
+    )
     if latest is None:
         return False, None
     try:
@@ -143,10 +190,11 @@ def _full_backfill_to_start_date(
     """
     cache = Cache()
     try:
-        # 发现 TDX 中所有可用的 ticker
+        # 发现 TDX 中所有可用的 ticker（仅 A 股，排除 ETF/基金/债券/北交所）
         all_tdx: list[tuple[str, Path]] = []
-        for m in markets:
+        for m in ("sh", "sz"):
             all_tdx.extend(discover_tickers(vipdoc_dir, m))
+        all_tdx = [(t, p) for t, p in all_tdx if _is_a_share_ticker(t)]
 
         if tickers:
             ticker_set = set(tickers)
@@ -209,43 +257,100 @@ def _import_tdx_and_convert(
     apply: bool,
     markets: list[str],
     tickers: list[str] | None = None,
+    expected: str = "",
+    start_date: str = _DEFAULT_BACKFILL_START,
 ) -> dict[str, int]:
-    """导入 TDX 原始数据并转 QFQ，返回统计。"""
+    """两阶段导入 A 股 TDX 数据并转 QFQ。
+
+    Phase 1（优先）：缓存缺今日数据（end < expected）的 A 股，从 TDX 导入；
+    Phase 2：其余 A 股中缓存最早日期晚于 start_date 的，补齐全量历史。
+    ETF/基金/债券/北交所不导入。
+    """
+    # 发现沪深全部 .day 文件并过滤为 A 股
+    all_files: list[tuple[str, Path]] = []
+    for m in ("sh", "sz"):
+        all_files.extend(discover_tickers(vipdoc_dir, m))
+    if tickers:
+        ticker_set = set(tickers)
+        all_files = [(t, p) for t, p in all_files if t in ticker_set]
+    a_files = [(t, p) for t, p in all_files if _is_a_share_ticker(t)]
+    logger.info(
+        f"TDX 发现 {len(all_files)} 个 .day 文件，其中 A 股 {len(a_files)} 只"
+        "（已排除 ETF/基金/债券/北交所）"
+    )
+
     if not apply:
-        logger.info("[dry-run] 模拟导入 TDX 数据并转 QFQ")
-        # dry-run: 统计会有多少 ticker
-        total = 0
-        for m in markets:
-            found = discover_tickers(vipdoc_dir, m)
-            if tickers:
-                found = [(t, p) for t, p in found if t in tickers]
-            total += len(found)
-        return {"imported": total, "converted": total, "skipped": 0, "failed": 0}
+        logger.info(f"[dry-run] 将导入 {len(a_files)} 只 A 股")
+        return {"imported": len(a_files), "converted": len(a_files), "skipped": 0, "failed": 0}
 
-    # 1. 导入原始数据
-    raw_stats = import_tdx_day(
-        vipdoc_dir=vipdoc_dir,
-        market="a" if len(markets) == 3 else markets[0],
-        apply=True,
-        tickers=tickers,
-    )
-    logger.info(f"TDX 原始导入: {raw_stats}")
+    cache = Cache()
+    try:
+        # ── Phase 1: 今日数据优先 ──
+        missing_today: list[str] = []
+        for ticker, _ in a_files:
+            end = _cache_latest_end(cache, ticker)
+            if end is None or end < expected:
+                missing_today.append(ticker)
+        logger.info(
+            f"Phase 1（今日数据）: {len(a_files)} 只 A 股中 "
+            f"{len(missing_today)} 只缺今日数据（end < {expected}），优先导入"
+        )
 
-    # 2. 转前复权
-    qfq_stats = convert_tdx_to_qfq(
-        apply=True,
-        market="a" if len(markets) == 3 else markets[0],
-        tickers=tickers,
-        mode="overwrite",  # 确保用本地数据覆盖
-    )
-    logger.info(f"TDX 前复权转换: {qfq_stats}")
+        imported = 0
+        failed = 0
+        if missing_today:
+            raw_stats = import_tdx_day(
+                vipdoc_dir=vipdoc_dir,
+                market="a",
+                apply=True,
+                tickers=missing_today,
+            )
+            imported += raw_stats["imported"]
+            failed += raw_stats["failed"]
+            logger.info(f"TDX 今日数据原始导入: {raw_stats}")
 
-    return {
-        "imported": raw_stats["imported"],
-        "converted": qfq_stats["imported"],
-        "skipped": raw_stats["skipped"] + qfq_stats["skipped"],
-        "failed": raw_stats["failed"] + qfq_stats["failed"],
-    }
+        # ── Phase 2: 缓存完全缺失的 A 股补齐 ──
+        # 仅补「缓存中无任何数据」的股票；已有数据但早期历史不足的，
+        # 属一次性历史回填范畴，由显式 --full-backfill 处理，不进每日流程。
+        missing_full: list[str] = []
+        done = set(missing_today)
+        for ticker, _ in a_files:
+            if ticker in done:
+                continue  # Phase 1 已导入
+            if _cache_latest_end(cache, ticker) is None:
+                missing_full.append(ticker)
+        logger.info(f"Phase 2（缺失补齐）: {len(missing_full)} 只缓存完全缺失的 A 股")
+
+        if missing_full:
+            raw_stats2 = import_tdx_day(
+                vipdoc_dir=vipdoc_dir,
+                market="a",
+                apply=True,
+                tickers=missing_full,
+            )
+            imported += raw_stats2["imported"]
+            failed += raw_stats2["failed"]
+            logger.info(f"TDX 全量补齐原始导入: {raw_stats2}")
+
+        # ── 转前复权（两阶段合并，overwrite 确保用本地 TDX 数据覆盖）──
+        all_imported = missing_today + missing_full
+        qfq_stats = convert_tdx_to_qfq(
+            cache=cache,
+            apply=True,
+            market="a",
+            tickers=all_imported,
+            mode="overwrite",
+        )
+        logger.info(f"TDX 前复权转换: {qfq_stats}")
+
+        return {
+            "imported": imported,
+            "converted": qfq_stats["imported"],
+            "skipped": len(a_files) - imported,
+            "failed": failed + qfq_stats["failed"],
+        }
+    finally:
+        cache.close()
 
 
 def _update_sync_plan(handled_tickers: list[str]) -> None:
@@ -335,7 +440,7 @@ def sync_tdx_local(
             "mode": "full_backfill",
             "start_date": start_date,
             "expected_date": expected,
-            "tdx_latest_date": None,
+            "tdx_latest_date": _get_tdx_latest_date(vipdoc_dir, target_markets),
             "markets": target_markets,
             "stats": stats,
             "handled_tickers": handled,
@@ -354,7 +459,9 @@ def sync_tdx_local(
 
     logger.info(f"✅ TDX 数据新鲜（最新: {latest} >= {expected} - {tolerance_days}天），开始本地导入+转换")
 
-    stats = _import_tdx_and_convert(vipdoc_dir, apply, target_markets, tickers)
+    stats = _import_tdx_and_convert(
+        vipdoc_dir, apply, target_markets, tickers, expected=expected
+    )
 
     # 4. 获取已处理的 ticker 并更新 sync plan
     handled = _get_tdx_handled_tickers(vipdoc_dir, target_markets, tickers)
