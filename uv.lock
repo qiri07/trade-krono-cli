@@ -12,6 +12,22 @@ supported-markers = [
 ]
 
 [[package]]
+name = "adata"
+version = "2.9.5"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "beautifulsoup4" },
+    { name = "pandas", version = "2.3.3", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
+    { name = "pandas", version = "3.0.5", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
+    { name = "py-mini-racer" },
+    { name = "requests" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/0e/da/1eb2f05b14e4d41edcc017b9d6b428f30712d0d046f1b85cd54201b423a5/adata-2.9.5.tar.gz", hash = "sha256:b398fd885ee31baca41b8a141c586d3430ef0fec633f6088a830429437210cf6", size = 188823, upload-time = "2025-12-26T11:09:29.759Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/1d/9f/51a65fb438febc0ab38f493a837c5aeb9135dfee2e2c1224920038bbc686/adata-2.9.5-py3-none-any.whl", hash = "sha256:f9dc5d276f8771cf5a5f11fb81c6d97a00d188e20cfcef67022f210c8b23cbf1", size = 229158, upload-time = "2025-12-26T11:09:23.007Z" },
+]
+
+[[package]]
 name = "aiohappyeyeballs"
 version = "2.7.1"
 source = { registry = "https://pypi.org/simple" }
@@ -2969,6 +2985,7 @@ name = "trade-krono-cli"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [
+    { name = "adata" },
     { name = "akshare", version = "1.18.88", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
     { name = "akshare", version = "1.18.94", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
     { name = "baostock" },
@@ -3060,6 +3077,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
+    { name = "adata", specifier = ">=2.9.5" },
     { name = "akshare", specifier = ">=1.18.88" },
     { name = "akshare", marker = "extra == 'akshare'", specifier = ">=1.10.0" },
     { name = "akshare", marker = "extra == 'data'", specifier = ">=1.10.0" },

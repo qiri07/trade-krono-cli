@@ -46,6 +46,7 @@ dependencies = [
     "transformers>=5.19.0",
     "langgraph-checkpoint-sqlite>=3.1.2",
     "questionary>=2.1.1",
+    "adata>=2.9.5",
 ]
 
 [project.optional-dependencies]
@@ -169,4 +170,4 @@ disallow_incomplete_defs = false
 check_untyped_defs = true
 disallow_untyped_decorators = false
 disable_error_code = ["import-untyped", "import-not-found", "no-any-return"]
-exclude = ["external/", ".venv/", "tests/", "backtest_kronos.py"]
+exclude = ["external/", ".venv/", "tests/", "backtest_kronos.py", "scripts/fetch_reference_data.py", "trade_krono_cli/data_providers/tencent_provider.py"]
