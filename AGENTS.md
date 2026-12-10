@@ -76,10 +76,10 @@ outputs/            # 运行结果：缓存、报告、日志（部分已 gitign
 | step | 说明 | depends_on | 默认启用 | 超时(s) |
 |------|------|------------|----------|---------|
 | backup | 写入前数据备份（backup_cache.py；一轮流程只备一次，sync/sync_etf 自动追加 `--no-backup`） | — | 是 | 1800 |
-| check | 数据现状检查 + 补拉计划生成（check_data_status.py） | — | 是 | 3600 |
+| check | 数据现状检查 + 补拉计划生成（check_data_status.py，补拉计划仅纳入沪深 A 股，剔除 hk./bj./ETF） | — | 是 | 3600 |
 | sync | K 线增量补拉，仅 A 股沪深（fill_missing_and_today.py --markets a） | check, backup | `NO_SYNC=0` | 7200 |
 | sync_etf | ETF K 线增量同步（etf_history_sync.py） | sync, kline_repair | 否（需 `--enable sync_etf`） | 7200 |
-| kline_repair | K 线复权污染修复（repair_kline_cache.py --apply） | sync | `NO_SYNC=0` | 3600 |
+| kline_repair | K 线复权污染修复（repair_kline_cache.py --apply --market a，仅沪深 A 股） | sync | `NO_SYNC=0` | 3600 |
 | metadata | 参考数据 TTL 刷新（fetch_reference_data.py） | sync, kline_repair | `NO_SYNC=0` | 3600 |
 | universe | 统一前置股票池过滤（ST/北交所/ETF/次新/停牌/低价/低流动性/市值） | metadata | 是 | 7200 |
 | buffett | 巴菲特六闸门筛选（并行版，tests/buffett_screen_parallel.py，默认推送） | universe | 是 | 5400 |
@@ -101,7 +101,7 @@ outputs/            # 运行结果：缓存、报告、日志（部分已 gitign
 | export_obsidian | 每日结果导出到 Obsidian 知识库（export_obsidian_results.py） | combined | 是 | 600 |
 | review_monthly | 近 1 月上榜次数 Top 10 回顾 + 飞书推送（review_monthly_screen.py） | combined | 是 | 600 |
 
-步骤启用受环境变量控制：`NO_SYNC`（A 股/港股基础同步）、`SKIP_HK`（港股元数据与筛选）、`EXPORT`（共享导出）、`NO_PUSH`/`DRY_RUN`（飞书推送与干跑）、`MARKET`（市场范围：`a` 仅 A 股【「今日流程」默认】/ `hk` 仅港股 / `all` 全部）。每个 step 注册了 `market` 标签（all/a/hk/etf），`--market a` 保留 `market in {"all","a"}` 的 step。`czsc`/`hk_screen` 命令中通过 `expected_trading_day()` 传入 `--date`。所有选股步骤默认飞书推送结果，设置 `NO_PUSH=1` 可统一关闭。
+步骤启用受环境变量控制：`NO_SYNC`（A 股/港股基础同步）、`SKIP_HK`（港股元数据与筛选）、`EXPORT`（共享导出）、`NO_PUSH`/`DRY_RUN`（飞书推送与干跑）、`MARKET`（市场范围：`a` 仅 A 股【「今日流程」默认】/ `hk` 仅港股 / `all` 全部）、`TRADE_KRONO_FORCE_DATE`（强制指定交易日 YYYY-MM-DD，补跑历史日期流程：所有 `--date`/checkpoint/快照路径随之切换；需配合 `RESUME=1` + 预置 `flow_checkpoint_<日期>.json` 跳过数据层，`FORCE=1` 绕过数据量门控）。每个 step 注册了 `market` 标签（all/a/hk/etf），`--market a` 保留 `market in {"all","a"}` 的 step。`czsc`/`hk_screen` 命令中通过 `expected_trading_day()` 传入 `--date`。所有选股步骤默认飞书推送结果，设置 `NO_PUSH=1` 可统一关闭。
 
 ## 关键规则
 1. 所有命令使用 `uv run` 前缀，禁止裸 `python` / `pytest`
@@ -126,12 +126,13 @@ outputs/            # 运行结果：缓存、报告、日志（部分已 gitign
 - **回测引擎**（`trade_krono_cli/backtest_engine.py`、`backtest_legacy.py`）：向量化回测 + Walk-Forward 优化；经典 EvalRecord 回测引擎（`BacktestEngine`，返回 `eval_data.BacktestResult`）保留供预测评估使用
 - **巴菲特筛选**（`tests/buffett_screen_parallel.py`）：基本面六闸门选股
 - **飞书推送**（`scripts/feishu_cli.py`）：统一通知入口，支持多种消息模板与多频道
-- **白名单告警**（`scripts/whitelist_alert.py`）：白名单异常监控与告警，按申万一级行业分流，金融股（证监会行业 J 类 J66/J67/J68/J69）整条移出「资产负债率 > 80%」规则，该条仅对非金融股生效。行业数据下沉到财务缓存阶段顺带写入 financial_cache，白名单分析时优先读缓存、缺失再调 baostock 并回写。
+- **白名单告警**（`scripts/whitelist_alert.py` / `scripts/whitelist_alert/orchestrator.py`）：白名单异常监控与告警，分析前按 `market_key(t) == "a"` 严格限定沪深 A 股，剔除港股/ETF/北交所；ST 剔除由 `universe` step 预置快照完成。按申万一级行业分流，金融股（证监会行业 J 类 J66/J67/J68/J69）整条移出「资产负债率 > 80%」规则，该条仅对非金融股生效。行业数据下沉到财务缓存阶段顺带写入 financial_cache，白名单分析时优先读缓存、缺失再调 baostock 并回写。
 - **回顾分析**（`scripts/review_monthly_screen.py`）：近1月上榜次数 Top 10 回顾，加 Top 10 每只股票近1月涨幅统计及新上榜 Top 5，结果推送飞书；依赖 `combined` 产出的 `combined_intersection_YYYYMMDD.json`
 - **共享数据导出**（`scripts/export_shared_data.py`）：将缓存数据导出为 CSV / Parquet / HDF5 / qlib / vnpy 等多种格式
 - **共享工具层**（`scripts/_utils/`）：`kline_share` 进程内日线复用缓存（`get_kline_cached`/`preload_klines`，模块级 RLock 缓存，避免同一只股票日线在一轮流程中重复从 SQLite 读取）；`valuation_snapshot` 公共 PE/估值快照缓存（`fetch_pe_snapshot`，持久化 TTL 1 日，同花顺 Fuyao 回退），避免各选股脚本重复 curl 同花顺；`universe` 统一股票池过滤引擎，并新增 `consume_universe` 入口与 `TRADING_KRONO_UNIVERSE_FILE` 环境变量（P2-1，下游步骤消费 `universe` step 产出的股票池快照，不再各自重复调用 `apply_universe_filter`）。
 - **财务缓存**（`trade_krono_cli/cache/financial.py`）：`FinancialCache` 提供 `get_financial`/`set_financial`，TTL 缺省 90 天，`universe_filter` 先查持久化财务缓存，仅对缓存缺失的股票现场调 akshare 并写回缓存（P1-1）。
 - **差异备份**（`scripts/backup_cache.py`）：P2-2，基于 `<backup_dir>/.backup_state.json` 的指纹跳过（源文件自上次备份后未变化则跳过拷贝）；SQLite 走官方在线备份 API + 原子 `os.replace`；支持以上一次备份为基数的页级差异备份（页不一致时退化为全量），每个文件族（pipeline_cache / metadata）独立保留 `keep` 份（默认 10），仅清理本脚本生成的 `<stem>_YYYYMMDD_HHMMSS[_ffffff].<ext>` 命名格式，人工命名的历史快照永不被自动删除。
+- **流程执行器与耗时汇总**（`scripts/_utils/flow_runner/execution.py`、`scripts/flow_runner.py`）：每个 step 用 `time.perf_counter()` 记录壁钟耗时，成功/失败/超时/启动失败均以 loguru 结构化日志（step / status / rc / duration_s）记录；`flow_runner.py cmd_run` 在每轮结束打印 `step | status | 耗时(s)` 汇总表与 `总耗时`，方便定位哪个步骤耗时最久。
 
 ## 提交要求
 - 提交前必须运行：代码检查 + 类型检查 + 测试，全部通过

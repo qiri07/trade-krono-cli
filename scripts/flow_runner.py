@@ -37,31 +37,49 @@
 from __future__ import annotations
 
 import argparse
-import json
 import os
-import signal
-import sqlite3
-import subprocess
+import signal  # noqa: F401  # 供测试 monkeypatch fr.signal（如 fr.signal.SIGKILL）
+import subprocess  # noqa: F401  # 供测试 monkeypatch fr.subprocess.Popen
 import sys
+import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from dataclasses import replace
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
 from scripts._utils import expected_trading_day  # noqa: E402
+from scripts._utils.flow_runner import (  # noqa: E402
+    _get_today_kline_count,
+    _topo_layers,
+)
+from scripts._utils.flow_runner import (  # noqa: E402
+    _suppress_auto_backup as _suppress_auto_backup_impl,
+)
+from scripts._utils.flow_runner import (  # noqa: E402
+    all_step_names as _all_step_names,
+)
+from scripts._utils.flow_runner import (  # noqa: E402
+    load_checkpoint as _load_checkpoint,
+)
+from scripts._utils.flow_runner import (  # noqa: E402
+    resolve_enabled_steps as _resolve_enabled_steps,
+)
+from scripts._utils.flow_runner import (  # noqa: E402
+    run_step as _run_step,
+)
+from scripts._utils.flow_runner import (  # noqa: E402
+    save_checkpoint as _save_checkpoint,
+)
 from scripts.flow_steps import (  # noqa: E402
     BACKUP_STEP_NAME,
-    DRY_RUN,
+    DRY_RUN,  # noqa: F401  # 供测试 monkeypatch fr.DRY_RUN
     MIN_TODAY_KLINE_COUNT,
     STEPS,
-    STEPS_WITH_AUTO_BACKUP,
     Step,
     get_step,
 )
 from scripts.universe_filter import universe_path  # noqa: E402
-from trade_krono_cli.config import get_settings  # noqa: E402
 
 # 由 backup step 统一备份后，这些自带备份的 step 追加 --no-backup，保证一轮流程只备一次
 
@@ -74,110 +92,19 @@ def checkpoint_path() -> Path:
     return results_dir / f"flow_checkpoint_{expected_trading_day()}.json"
 
 
-def _get_today_kline_count() -> int:
-    """查询今日（期望交易日）A 股（沪+深）的 K 线记录总数。
-
-    用于在执行选股步骤前，校验今日数据量是否达标（>= 5000 条）。
-    仅统计 ticker 以 "sh." 或 "sz." 前缀的 A 股记录，不包含港股（hk.）
-    和北交所（bj.）。
-    若数据库不存在或查询失败，返回 0。
-    """
-    try:
-        settings = get_settings()
-        db_path = settings.cache_dir / "pipeline_cache.db"
-        if not db_path.exists():
-            return 0
-        con = sqlite3.connect(str(db_path))
-        try:
-            today = expected_trading_day()
-            cur = con.execute(
-                "SELECT COUNT(*) FROM kline_cache "
-                "WHERE end=? AND (ticker LIKE 'sh.%' OR ticker LIKE 'sz.%')",
-                (today,),
-            )
-            return cur.fetchone()[0]
-        finally:
-            con.close()
-    except Exception:
-        return 0
-
-
 def load_checkpoint() -> dict[str, str]:
     """加载当天已记录的 step 执行状态（缺失或损坏时返回空字典）。"""
-    path = checkpoint_path()
-    if not path.exists():
-        return {}
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return {}
-    steps = data.get("steps")
-    if not isinstance(steps, dict):
-        return {}
-    return {str(k): str(v) for k, v in steps.items()}
+    return _load_checkpoint(checkpoint_path())
 
 
 def save_checkpoint(statuses: dict[str, str]) -> None:
     """保存当天 step 执行状态 checkpoint（断点记录）。"""
-    path = checkpoint_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(
-        json.dumps({"date": expected_trading_day(), "steps": statuses}, ensure_ascii=False),
-        encoding="utf-8",
-    )
-
-
-
-def all_step_names() -> list[str]:
-    return [s.name for s in STEPS]
+    _save_checkpoint(statuses, checkpoint_path())
 
 
 def run_step(step: Step, dry_run: bool = False) -> int:
     """执行单个 step；返回 exit code（dry_run 时返回 0）。"""
-    print(f"\n▶ [{step.name}] {step.description}")
-    print(f"  $ {step.to_command_str()}")
-    if dry_run or DRY_RUN:
-        print("  🧪 DRY-RUN: 跳过执行")
-        return 0
-    try:
-        # start_new_session：让 step 及其子进程处于独立进程组，超时可整组 kill，
-        # 避免只杀掉 uv 而 python/DB 写入孙进程变孤儿继续跑（回归：2026-11-12）。
-        proc = subprocess.Popen(
-            step.command,
-            cwd=str(PROJECT_ROOT),
-            shell=False,
-            start_new_session=True,
-            env={**os.environ, "TRADE_KRONO_CROSS_PROCESS_RATE_LIMIT": "1"},
-        )
-        try:
-            rc = proc.wait(timeout=step.timeout)
-        except subprocess.TimeoutExpired:
-            os.killpg(proc.pid, signal.SIGKILL)
-            proc.wait()
-            print(f"  ⏱️  [{step.name}] 超时（>{step.timeout}s），已终止进程组，按失败处理")
-            return 124
-        except OSError:
-            return 127
-    except OSError as e:
-        print(f"  ✗ [{step.name}] 启动失败: {e}")
-        return 127
-    if rc != 0:
-        print(f"  ✗ [{step.name}] 失败（exit {rc}）")
-    return rc
-
-
-def _suppress_auto_backup(step: Step) -> Step:
-    """给自带备份的 step 追加 `--no-backup`（本轮已由 backup step 统一备份）。
-
-    Args:
-        step: 待处理 step。
-
-    Returns:
-        追加 `--no-backup` 后的新 Step；不需要/已追加时原样返回。
-    """
-    if step.name not in STEPS_WITH_AUTO_BACKUP or "--no-backup" in step.command:
-        return step
-    return replace(step, command=[*step.command, "--no-backup"])
+    return _run_step(step, dry_run=dry_run)
 
 
 def resolve_enabled_steps(
@@ -185,91 +112,17 @@ def resolve_enabled_steps(
     disable: list[str] | None = None,
     market: str = "all",
 ) -> list[Step]:
-    """根据 --enable/--disable/--market 计算最终要执行的 step 列表。
-
-    规则：
-      · 默认纳入 `enabled_by_default=True` 的 step
-      · `--enable X` 强制纳入 X（即使默认禁用）
-      · `--disable X` 强制排除 X
-      · `--market a/hk/all` 按市场过滤：保留 market in {"all", <目标市场>} 的
-        step（"all" 为通用 step，任何市场都执行）；`--market a` 即「今日流程」
-        口径，过滤掉 sync_hk/metadata_hk/hk_screen/sync_etf 等港股/ETF step
-      · 按 depends_on 拓扑序执行
-    """
-    enable_set = set(enable or [])
-    disable_set = set(disable or [])
-
-    step_names = {s.name for s in STEPS}
-    selected: dict[str, Step] = {}
-    for s in STEPS:
-        if s.name in disable_set:
-            continue
-        # 市场过滤：--market all 保留全部；--market a/hk 仅保留
-        # market in {"all", <目标市场>} 的 step（"all" 为通用 step，任何市场都执行）
-        if market != "all" and s.market not in ("all", market):
-            continue
-        if s.enabled_by_default or s.name in enable_set:
-            selected[s.name] = s
-
-    # 拓扑排序：按 depends_on 保证前置 step 先跑。
-    # 若某前置 step 被 --disable（存在于 STEPS 但不在 selected 中），其下游 step
-    # 不应被放入执行序，避免在缺失前置数据的情况下运行。
-    order: list[Step] = []
-    placed: set[str] = set()
-    remaining = dict(selected)
-    while remaining:
-        progressed = False
-        for name in list(remaining.keys()):
-            deps = remaining[name].depends_on
-            if all(d in placed or d not in step_names for d in deps):
-                order.append(remaining[name])
-                placed.add(name)
-                del remaining[name]
-                progressed = True
-                break
-        if not progressed:
-            # 循环依赖兜底：直接按注册序追加
-            order.extend(remaining.values())
-            break
-    return order
+    """根据 --enable/--disable/--market 计算最终要执行的 step 列表。"""
+    return _resolve_enabled_steps(enable=enable, disable=disable, market=market)
 
 
-def _topo_layers(steps: list[Step]) -> list[list[Step]]:
-    """基于 depends_on 进行拓扑分层。
+def _suppress_auto_backup(step: Step) -> Step:
+    """给自带备份的 step 追加 `--no-backup`（本轮已由 backup step 统一备份）。"""
+    return _suppress_auto_backup_impl(step)
 
-    同一层的步骤互不直接依赖，可并行执行；层之间串行。
-    返回 [[step, step, ...], [step, ...], ...]。
 
-    若存在循环依赖，剩余未放入任何层的 step 会按注册序追加到最后一层。
-    """
-    step_map = {s.name: s for s in steps}
-    in_degree = {s.name: 0 for s in steps}
-    dependents: dict[str, list[str]] = {s.name: [] for s in steps}
-    for s in steps:
-        for d in s.depends_on:
-            if d in step_map:
-                in_degree[s.name] += 1
-                dependents[d].append(s.name)
-
-    layers: list[list[Step]] = []
-    current = [name for name, deg in in_degree.items() if deg == 0]
-    while current:
-        layers.append([step_map[name] for name in current])
-        next_current: list[str] = []
-        for name in current:
-            for dep_name in dependents[name]:
-                in_degree[dep_name] -= 1
-                if in_degree[dep_name] == 0:
-                    next_current.append(dep_name)
-        current = next_current
-
-    # 环依赖兜底：剩余未放入任何层的 step 按注册序追加到最后一层
-    placed = {s.name for layer in layers for s in layer}
-    remaining = [s for s in steps if s.name not in placed]
-    if remaining:
-        layers.append(remaining)
-
-    return layers
+def all_step_names() -> list[str]:
+    return _all_step_names()
 
 
 def cmd_list() -> int:
@@ -284,6 +137,22 @@ def cmd_list() -> int:
         f"共 {len(STEPS)} 个 step；`run --all` 默认执行 {sum(1 for s in STEPS if s.enabled_by_default)} 个"
     )
     return 0
+
+
+def _print_duration_summary(
+    targets: list[Step],
+    statuses: dict[str, str],
+    durations: dict[str, float],
+    t0: float,
+) -> None:
+    """打印本轮各步执行状态与耗时，以及总耗时。"""
+    total_s = round(time.perf_counter() - t0, 2)
+    print("\n⏱ 步骤耗时汇总（本轮）:")
+    print(f"  {'step':<14} {'status':<10} {'耗时(s)'}")
+    for s in targets:
+        status = statuses.get(s.name, "—")
+        print(f"  {s.name:<14} {status:<10} {durations.get(s.name, 0.0):.2f}s")
+    print(f"  总耗时: {total_s}s")
 
 
 def cmd_run(
@@ -344,6 +213,8 @@ def cmd_run(
             # 一轮流程只保留一份前置备份：下游自带备份的 step 不再各自备份
             targets = [_suppress_auto_backup(s) for s in targets]
         print(f"▶ 分层并行执行 {len(targets)} 个 step")
+        t_run_all = time.perf_counter()
+        durations: dict[str, float] = {}
         # 基于 depends_on 拓扑分层：同层互不依赖，可并行；层间串行
         layers = _topo_layers(targets)
         for i, layer in enumerate(layers, 1):
@@ -391,6 +262,7 @@ def cmd_run(
                     )
                     statuses[s.name] = "skipped"
                     skipped_set.add(s.name)
+                    durations[s.name] = 0.0
                 runnable = [s for s in layer if s.name not in SELECTION_STEP_NAMES]
                 if not runnable:
                     if not dry_run:
@@ -426,6 +298,7 @@ def cmd_run(
                     print(f"  ⏭️  跳过 [{s.name}]：前置 step 不可用（{blocked}）")
                     statuses[s.name] = "skipped"
                     skipped_set.add(s.name)
+                    durations[s.name] = 0.0
                 if not runnable:
                     if not dry_run:
                         save_checkpoint(statuses)
@@ -437,6 +310,7 @@ def cmd_run(
             )
             layer_results: dict[str, int] = {}
             max_workers = min(len(runnable), 8)
+            t0s = {s.name: time.perf_counter() for s in runnable}
             with ThreadPoolExecutor(max_workers=max_workers) as executor:
                 futures = {
                     executor.submit(run_step, s, dry_run=dry_run): s for s in runnable
@@ -445,6 +319,7 @@ def cmd_run(
                     s = futures[future]
                     rc = future.result()
                     layer_results[s.name] = rc
+                    durations[s.name] = round(time.perf_counter() - t0s[s.name], 3)
                     statuses[s.name] = "success" if rc == 0 else "failed"
                     if rc != 0:
                         failed_set.add(s.name)
@@ -467,17 +342,18 @@ def cmd_run(
 
             # strict 模式：首错即停，不执行后续层
             if strict and failed_set:
+                _print_duration_summary(targets, statuses, durations, t_run_all)
                 print(
                     f"  ✋ 严格模式：首个失败于 [{sorted(failed_set)[0]}]，停止后续层"
                 )
                 return first_failure_rc or 1
 
+        _print_duration_summary(targets, statuses, durations, t_run_all)
         if failed_set:
             print(f"\n❌ 失败 step: {sorted(failed_set)}")
             return 1
         print(f"\n✅ 全部 {len(targets)} 个 step 执行完成")
         return 0
-
     if not step:
         print("请指定 --step <name> 或 --all")
         return 2

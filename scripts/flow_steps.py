@@ -137,7 +137,15 @@ STEPS: list[Step] = [
             "K 线复权污染修复（repair_kline_cache.py --apply）："
             "删除停牌占位符、统一各段复权基准，修完再给下游使用"
         ),
-        command=["uv", "run", "python", "scripts/repair_kline_cache.py", "--apply"],
+        command=[
+            "uv",
+            "run",
+            "python",
+            "scripts/repair_kline_cache.py",
+            "--apply",
+            "--market",
+            "a",
+        ],
         enabled_by_default=not NO_SYNC,
         depends_on=["sync"],
         timeout=3600,

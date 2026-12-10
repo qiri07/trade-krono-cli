@@ -27,6 +27,7 @@ from scripts._utils import (
     _get_expected_date,
     get_cache_db_path,
     get_sqlite_conn,
+    is_bse_or_hk,
     is_etf_ticker,
 )
 from scripts.fetch_reference_data import (
@@ -54,7 +55,12 @@ def _query_kline_status(today: str, expected_date: str) -> dict:
     latest_date = cur.fetchone()[0] or ""
 
     # 历史不足判定：按行内真实 K 线根数统计（而非表行数，每只票通常仅 1 行）
-    failed_tickers = [t for t in get_insufficient_history_tickers(CACHE_DB) if not is_etf_ticker(t)]
+    # 仅纳入沪深 A 股：ETF/北交所/港股不进入补拉计划（sync 走 --markets a 再收窄）
+    failed_tickers = [
+        t
+        for t in get_insufficient_history_tickers(CACHE_DB)
+        if not is_etf_ticker(t) and not is_bse_or_hk(t)
+    ]
 
     cur.execute(f"""
         SELECT DISTINCT ticker FROM kline_cache
@@ -63,6 +69,7 @@ def _query_kline_status(today: str, expected_date: str) -> dict:
             WHERE end >= '{expected_date}'
         )
         AND ticker NOT LIKE 'bj.%'
+        AND ticker NOT LIKE 'hk.%'
         ORDER BY ticker
     """)
     need_today_tickers = [r[0] for r in cur.fetchall() if not is_etf_ticker(r[0])]
