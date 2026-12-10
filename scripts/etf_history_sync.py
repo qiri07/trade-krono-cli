@@ -27,6 +27,10 @@ import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from concurrent.futures import TimeoutError as FuturesTimeoutError
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from trade_krono_cli.data_providers.base import DataProvider, KlineData
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -109,7 +113,15 @@ def _load_retry_failed_list(path_str: str) -> list[str]:
     return codes
 
 
-def _fetch_kline_with_timeout(provider, ticker, start_date, end_date, frequency, adjustflag, timeout_sec: int = FETCH_PER_TICKER_TIMEOUT):
+def _fetch_kline_with_timeout(
+    provider: DataProvider,
+    ticker: str,
+    start_date: str,
+    end_date: str,
+    frequency: str,
+    adjustflag: str,
+    timeout_sec: int = FETCH_PER_TICKER_TIMEOUT,
+) -> KlineData | None:
     """为单个 fetch_kline 调用添加超时，避免 baostock 网络挂起导致 worker 永久阻塞。"""
     inner = ThreadPoolExecutor(max_workers=1)
     try:

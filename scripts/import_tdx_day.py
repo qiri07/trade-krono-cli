@@ -143,57 +143,58 @@ def import_tdx_day(
     """
     setup_logger()
     cache = Cache()
+    try:
+        markets = list(_A_SHARE_MARKETS) if market in ("a", "all") else [market]
 
-    markets = list(_A_SHARE_MARKETS) if market in ("a", "all") else [market]
+        stats = {"imported": 0, "skipped": 0, "failed": 0}
+        ticker_filter = set(tickers) if tickers else None
+        processed: set[str] = set()
 
-    stats = {"imported": 0, "skipped": 0, "failed": 0}
-    ticker_filter = set(tickers) if tickers else None
-    processed: set[str] = set()
+        for m in markets:
+            all_files = discover_tickers(vipdoc_dir, m)
+            if ticker_filter is not None:
+                all_files = [(t, p) for t, p in all_files if t in ticker_filter]
 
-    for m in markets:
-        all_files = discover_tickers(vipdoc_dir, m)
-        if ticker_filter is not None:
-            all_files = [(t, p) for t, p in all_files if t in ticker_filter]
+            for ticker, file_path in all_files:
+                processed.add(ticker)
+                try:
+                    records = parse_day_file(file_path)
+                    if not records:
+                        stats["skipped"] += 1
+                        continue
 
-        for ticker, file_path in all_files:
-            processed.add(ticker)
-            try:
-                records = parse_day_file(file_path)
-                if not records:
-                    stats["skipped"] += 1
-                    continue
+                    df = day_records_to_dataframe(records, ticker)
+                    if df.empty:
+                        stats["skipped"] += 1
+                        continue
 
-                df = day_records_to_dataframe(records, ticker)
-                if df.empty:
-                    stats["skipped"] += 1
-                    continue
+                    if not apply:
+                        first = df["timestamps"].min().strftime("%Y-%m-%d")
+                        last = df["timestamps"].max().strftime("%Y-%m-%d")
+                        logger.info(
+                            f"[dry-run] {ticker}: {len(df)} 行，{first} ~ {last}，文件 {file_path.name}"
+                        )
+                        stats["imported"] += 1
+                        continue
 
-                if not apply:
-                    first = df["timestamps"].min().strftime("%Y-%m-%d")
-                    last = df["timestamps"].max().strftime("%Y-%m-%d")
-                    logger.info(
-                        f"[dry-run] {ticker}: {len(df)} 行，{first} ~ {last}，文件 {file_path.name}"
-                    )
+                    start = df["timestamps"].min().strftime("%Y-%m-%d")
+                    end = df["timestamps"].max().strftime("%Y-%m-%d")
+                    # adjustflag='0' 标记为原始不复权价格，TTL=0 表示永久缓存
+                    cache.set_kline(ticker, start, end, "d", df, ttl=0.0, adjustflag="0")
                     stats["imported"] += 1
-                    continue
+                    logger.info(f"{ticker}: 已写入 {len(df)} 行，{start} ~ {end}，adjustflag=0")
 
-                start = df["timestamps"].min().strftime("%Y-%m-%d")
-                end = df["timestamps"].max().strftime("%Y-%m-%d")
-                # adjustflag='0' 标记为原始不复权价格，TTL=0 表示永久缓存
-                cache.set_kline(ticker, start, end, "d", df, ttl=0.0, adjustflag="0")
-                stats["imported"] += 1
-                logger.info(f"{ticker}: 已写入 {len(df)} 行，{start} ~ {end}，adjustflag=0")
+                except (OSError, struct.error, ValueError, KeyError) as exc:
+                    stats["failed"] += 1
+                    logger.error(f"{ticker} 导入失败: {exc}")
 
-            except (OSError, struct.error, ValueError, KeyError) as exc:
-                stats["failed"] += 1
-                logger.error(f"{ticker} 导入失败: {exc}")
+        # 指定了 tickers 但未在本地找到对应 .day 文件的，计为跳过（不视为失败）
+        if ticker_filter is not None:
+            stats["skipped"] += len(ticker_filter - processed)
 
-    # 指定了 tickers 但未在本地找到对应 .day 文件的，计为跳过（不视为失败）
-    if ticker_filter is not None:
-        stats["skipped"] += len(ticker_filter - processed)
-
-    cache.close()
-    return stats
+        return stats
+    finally:
+        cache.close()
 
 
 def main() -> int:

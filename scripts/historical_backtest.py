@@ -17,6 +17,10 @@ import json
 import sys
 from datetime import datetime, timedelta
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -201,7 +205,7 @@ def build_eval_records(
     return eval_records
 
 
-def get_kline_window(ticker: str, start_date: str, end_date: str):
+def get_kline_window(ticker: str, start_date: str, end_date: str) -> pd.DataFrame | None:
     """获取 K 线窗口（使用本地缓存）"""
     from trade_krono_cli.data import fetch_kline
     try:
@@ -412,8 +416,9 @@ def save_report(
     logger.info(f"💾 报告已保存: {output_file}")
 
 
-def main():
+def main() -> int:
     parser = argparse.ArgumentParser(description="每日流程结果历史回测验证")
+
     parser.add_argument("--from", dest="from_date", default="2026-10-01", help="起始日期 YYYY-MM-DD")
     parser.add_argument("--to", dest="to_date", default=None, help="截止日期 YYYY-MM-DD (默认最近交易日)")
     parser.add_argument("--tickers", default=None, help="只评估指定股票（逗号分隔）")
