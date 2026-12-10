@@ -17,6 +17,23 @@ from scripts.fetch_reference_data import (
     _safe_float,
 )
 
+# Submodule paths for monkeypatch targets (code lives in submodules, not the shim)
+_FRD_CHECKPOINT = "scripts.fetch_reference_data.persistence.CHECKPOINT_FILE"
+_FRD_METADATA_FILE = "scripts.fetch_reference_data.persistence.METADATA_FILE"
+_FRD_LOAD_CHECKPOINT = "scripts.fetch_reference_data.persistence.load_checkpoint"
+_FRD_LOAD_EXISTING = "scripts.fetch_reference_data.persistence._load_existing_metadata"
+_FRD_MAIN = "scripts.fetch_reference_data.cli.main"
+_FRD_FUYAOSLEEP = "scripts.fetch_reference_data.fuyao.time.sleep"
+_FRD_AKSHARESLEEP = "scripts.fetch_reference_data.akshare_source.time.sleep"
+_FRD_GET_ALL_TICKERS = "scripts.fetch_reference_data.cli.get_all_tickers"
+_FRD_FETCH_AKSHARE = "scripts.fetch_reference_data.akshare_source._fetch_akshare_all_metadata"
+_FRD_FUYAO_API_GET = "scripts.fetch_reference_data.fuyao._fuyao_api_get"
+_FRD_GET_FUYAO_KEY = "scripts.fetch_reference_data.fuyao._get_fuyao_api_key"
+_FRD_GET_RATE_LIMITER = "scripts.fetch_reference_data.fuyao.get_rate_limiter"
+_FRD_CALC_DY = "scripts.fetch_reference_data.fuyao._calc_dividend_yield_for_ticker"
+_FRD_CALC_DY_BATCH = "scripts.fetch_reference_data.fuyao._calc_dividend_yields_batch"
+_FRD_ENRICH = "scripts.fetch_reference_data.akshare_source._enrich_metadata_serial"
+
 
 class TestGetAllTickers:
     """Ticker retrieval from DB."""
@@ -55,20 +72,20 @@ class TestCheckpoint:
     def test_save_then_load_roundtrip(self, monkeypatch, tmp_path) -> None:
         """save_checkpoint 写入后 load_checkpoint 能读回相同数据。"""
         cp = tmp_path / "checkpoint.json"
-        monkeypatch.setattr(frd, "CHECKPOINT_FILE", cp)
+        monkeypatch.setattr(_FRD_CHECKPOINT, cp)
         data = {"sh.600519": {"pe_ttm": 21.0}, "sz.000001": None}
         frd.save_checkpoint(data)
         assert frd.load_checkpoint() == data
 
     def test_load_missing_returns_empty(self, monkeypatch, tmp_path) -> None:
         """checkpoint 文件不存在时 load_checkpoint 返回空 dict。"""
-        monkeypatch.setattr(frd, "CHECKPOINT_FILE", tmp_path / "nope.json")
+        monkeypatch.setattr(_FRD_CHECKPOINT, tmp_path / "nope.json")
         assert frd.load_checkpoint() == {}
 
     def test_clear_removes_file(self, monkeypatch, tmp_path) -> None:
         """clear_checkpoint 删除文件；缺失时不报错。"""
         cp = tmp_path / "checkpoint.json"
-        monkeypatch.setattr(frd, "CHECKPOINT_FILE", cp)
+        monkeypatch.setattr(_FRD_CHECKPOINT, cp)
         cp.write_text("{}", encoding="utf-8")
         frd.clear_checkpoint()
         assert not cp.exists()
@@ -77,7 +94,7 @@ class TestCheckpoint:
     def test_corrupt_checkpoint_returns_empty(self, monkeypatch, tmp_path) -> None:
         """损坏的 checkpoint 文件 load_checkpoint 降级返回空 dict，不 raise。"""
         cp = tmp_path / "checkpoint.json"
-        monkeypatch.setattr(frd, "CHECKPOINT_FILE", cp)
+        monkeypatch.setattr(_FRD_CHECKPOINT, cp)
         cp.write_text("{not valid", encoding="utf-8")
         assert frd.load_checkpoint() == {}
 
@@ -90,10 +107,8 @@ class TestCheckpoint:
         验证：已成功的 ticker 会被 akshare 最新数据覆盖；失败/未完成的 ticker 也会被获取。
         """
         cp = tmp_path / "checkpoint.json"
-        monkeypatch.setattr(frd, "CHECKPOINT_FILE", cp)
-        monkeypatch.setattr(
-            frd, "get_all_tickers", lambda: ["sh.600519", "sh.000858", "sh.601318"]
-        )
+        monkeypatch.setattr(_FRD_CHECKPOINT, cp)
+        monkeypatch.setattr(_FRD_GET_ALL_TICKERS, lambda: ["sh.600519", "sh.000858", "sh.601318"])
         # 预置 checkpoint：茅台成功、五粮液失败（None）、平安未拉（缺失）
         cp.write_text(
             json.dumps(
@@ -105,7 +120,7 @@ class TestCheckpoint:
             encoding="utf-8",
         )
 
-        monkeypatch.setattr(frd, "METADATA_FILE", tmp_path / "metadata.json")
+        monkeypatch.setattr(_FRD_METADATA_FILE, tmp_path / "metadata.json")
 
         frd.main(tickers_input=None, resume=True, use_checkpoint=True)
 
@@ -192,12 +207,12 @@ class TestFuyaoApiGet:
 
         mock_resp = MagicMock()
         mock_resp.read.return_value = b'{"code": 0, "data": {"item": [{"pe_ttm": 21.0}]}}'
-        mock_resp.__enter__ = lambda self: self
+        mock_resp.__enter__.return_value = mock_resp
         mock_resp.__exit__ = MagicMock(return_value=False)
 
         with (
-            patch("scripts.fetch_reference_data._get_fuyao_api_key", return_value="test-key"),
-            patch("scripts.fetch_reference_data.get_rate_limiter") as mock_limiter,
+            patch(_FRD_GET_FUYAO_KEY, return_value="test-key"),
+            patch(_FRD_GET_RATE_LIMITER) as mock_limiter,
             patch("urllib.request.urlopen", return_value=mock_resp),
         ):
             mock_limiter.return_value.acquire.return_value = 0.0
@@ -211,8 +226,8 @@ class TestFuyaoApiGet:
         import urllib.error
 
         with (
-            patch("scripts.fetch_reference_data._get_fuyao_api_key", return_value="test-key"),
-            patch("scripts.fetch_reference_data.get_rate_limiter") as mock_limiter,
+            patch(_FRD_GET_FUYAO_KEY, return_value="test-key"),
+            patch(_FRD_GET_RATE_LIMITER) as mock_limiter,
             patch("urllib.request.urlopen", side_effect=urllib.error.URLError("conn refused")),
         ):
             mock_limiter.return_value.acquire.return_value = 0.0
@@ -223,12 +238,12 @@ class TestFuyaoApiGet:
         """响应 JSON 非 dict（如 list）时返回 None。"""
         mock_resp = MagicMock()
         mock_resp.read.return_value = b'["not", "a", "dict"]'
-        mock_resp.__enter__ = lambda self: self
+        mock_resp.__enter__.return_value = mock_resp
         mock_resp.__exit__ = MagicMock(return_value=False)
 
         with (
-            patch("scripts.fetch_reference_data._get_fuyao_api_key", return_value="test-key"),
-            patch("scripts.fetch_reference_data.get_rate_limiter") as mock_limiter,
+            patch(_FRD_GET_FUYAO_KEY, return_value="test-key"),
+            patch(_FRD_GET_RATE_LIMITER) as mock_limiter,
             patch("urllib.request.urlopen", return_value=mock_resp),
         ):
             mock_limiter.return_value.acquire.return_value = 0.0
@@ -240,13 +255,13 @@ class TestFuyaoApiGet:
 
         mock_resp = MagicMock()
         mock_resp.read.return_value = b'{"code": 0}'
-        mock_resp.__enter__ = lambda self: self
+        mock_resp.__enter__.return_value = mock_resp
         mock_resp.__exit__ = MagicMock(return_value=False)
 
         with (
-            patch("scripts.fetch_reference_data._get_fuyao_api_key", return_value="test-key"),
-            patch("scripts.fetch_reference_data.get_rate_limiter") as mock_limiter,
-            patch("scripts.fetch_reference_data.time.sleep") as mock_sleep,
+            patch(_FRD_GET_FUYAO_KEY, return_value="test-key"),
+            patch(_FRD_GET_RATE_LIMITER) as mock_limiter,
+            patch(_FRD_FUYAOSLEEP) as mock_sleep,
             patch("urllib.request.urlopen", return_value=mock_resp),
         ):
             mock_limiter.return_value.acquire.return_value = 0.5
@@ -292,7 +307,7 @@ class TestCalcDividendYieldForTicker:
         def _side_effect(path, params=None, timeout=8):
             return responses.get(path)
 
-        monkeypatch.setattr(frd, "_fuyao_api_get", _side_effect)
+        monkeypatch.setattr(_FRD_FUYAO_API_GET, _side_effect)
         result = _calc_dividend_yield_for_ticker("sh.600519")
         assert result is not None
         assert abs(result - 2.5) < 0.01
@@ -304,7 +319,10 @@ class TestCalcDividendYieldForTicker:
             "/api/a-share/financials/income-statements": self._make_income(2e10),
             "/api/a-share/valuations/snapshot": self._make_valuation(20.0),
         }
-        monkeypatch.setattr(frd, "_fuyao_api_get", lambda path, params=None, timeout=8: responses.get(path))
+        monkeypatch.setattr(
+            _FRD_FUYAO_API_GET,
+            lambda path, params=None, timeout=8: responses.get(path),
+        )
         result = _calc_dividend_yield_for_ticker("sh.600519")
         assert result is None
 
@@ -315,7 +333,10 @@ class TestCalcDividendYieldForTicker:
             "/api/a-share/financials/income-statements": self._make_income(2e10),
             "/api/a-share/valuations/snapshot": self._make_valuation(20.0),
         }
-        monkeypatch.setattr(frd, "_fuyao_api_get", lambda path, params=None, timeout=8: responses.get(path))
+        monkeypatch.setattr(
+            _FRD_FUYAO_API_GET,
+            lambda path, params=None, timeout=8: responses.get(path),
+        )
         result = _calc_dividend_yield_for_ticker("sh.600519")
         assert result is None
 
@@ -326,7 +347,10 @@ class TestCalcDividendYieldForTicker:
             "/api/a-share/financials/income-statements": self._make_income(None),
             "/api/a-share/valuations/snapshot": self._make_valuation(20.0),
         }
-        monkeypatch.setattr(frd, "_fuyao_api_get", lambda path, params=None, timeout=8: responses.get(path))
+        monkeypatch.setattr(
+            _FRD_FUYAO_API_GET,
+            lambda path, params=None, timeout=8: responses.get(path),
+        )
         result = _calc_dividend_yield_for_ticker("sh.600519")
         assert result is None
 
@@ -337,7 +361,10 @@ class TestCalcDividendYieldForTicker:
             "/api/a-share/financials/income-statements": self._make_income(2e10),
             "/api/a-share/valuations/snapshot": self._make_valuation(None),
         }
-        monkeypatch.setattr(frd, "_fuyao_api_get", lambda path, params=None, timeout=8: responses.get(path))
+        monkeypatch.setattr(
+            _FRD_FUYAO_API_GET,
+            lambda path, params=None, timeout=8: responses.get(path),
+        )
         result = _calc_dividend_yield_for_ticker("sh.600519")
         assert result is None
 
@@ -348,13 +375,16 @@ class TestCalcDividendYieldForTicker:
             "/api/a-share/financials/income-statements": {"code": 0, "data": {"item": [{"parent_holder_net_profit": 2e10}]}},
             "/api/a-share/valuations/snapshot": {"code": 0, "data": {"item": [{"pe_ttm": 20.0}]}},
         }
-        monkeypatch.setattr(frd, "_fuyao_api_get", lambda path, params=None, timeout=8: responses.get(path))
+        monkeypatch.setattr(
+            _FRD_FUYAO_API_GET,
+            lambda path, params=None, timeout=8: responses.get(path),
+        )
         result = _calc_dividend_yield_for_ticker("sh.600519")
         assert result is None
 
     def test_returns_none_for_ticker_without_dot(self, monkeypatch) -> None:
         """裸代码（无前缀）无法转换为 thscode，返回 None。"""
-        monkeypatch.setattr(frd, "_fuyao_api_get", lambda *a, **kw: {})
+        monkeypatch.setattr(_FRD_FUYAO_API_GET, lambda *a, **kw: {})
         result = _calc_dividend_yield_for_ticker("600519")
         assert result is None
 
@@ -377,9 +407,7 @@ class TestCalcDividendYieldsBatch:
     def test_fills_in_yield_and_marks_source(self, monkeypatch) -> None:
         """成功计算时写入 dividend_yield 并标记 dividend_yield_source=fuyao。"""
         monkeypatch.setenv("HITHINK_FINANCE_API_KEY", "test-key")
-        monkeypatch.setattr(
-            frd, "_calc_dividend_yield_for_ticker", lambda ticker: 2.5
-        )
+        monkeypatch.setattr(_FRD_CALC_DY, lambda ticker: 2.5)
         results: dict[str, dict | None] = {
             "sh.600519": {"ticker": "sh.600519", "dividend_yield": None},
             "sz.000858": {"ticker": "sz.000858", "dividend_yield": None},
@@ -399,7 +427,7 @@ class TestCalcDividendYieldsBatch:
             call_count["n"] += 1
             return 1.0
 
-        monkeypatch.setattr(frd, "_calc_dividend_yield_for_ticker", _mock_calc)
+        monkeypatch.setattr(_FRD_CALC_DY, _mock_calc)
         results: dict[str, dict | None] = {
             "sh.600519": {"ticker": "sh.600519", "dividend_yield": 3.0},  # 已有值
             "sz.000858": {"ticker": "sz.000858", "dividend_yield": None},  # 缺失
@@ -413,7 +441,7 @@ class TestCalcDividendYieldsBatch:
     def test_failed_calc_leaves_yield_none(self, monkeypatch) -> None:
         """计算失败（返回 None）时 dividend_yield 保持 None，不计入 success。"""
         monkeypatch.setenv("HITHINK_FINANCE_API_KEY", "test-key")
-        monkeypatch.setattr(frd, "_calc_dividend_yield_for_ticker", lambda ticker: None)
+        monkeypatch.setattr(_FRD_CALC_DY, lambda ticker: None)
         results: dict[str, dict | None] = {
             "sh.600519": {"ticker": "sh.600519", "dividend_yield": None},
         }
@@ -424,7 +452,7 @@ class TestCalcDividendYieldsBatch:
     def test_ignores_tickers_not_in_results(self, monkeypatch) -> None:
         """results 中无该 ticker 时静默跳过，不报错。"""
         monkeypatch.setenv("HITHINK_FINANCE_API_KEY", "test-key")
-        monkeypatch.setattr(frd, "_calc_dividend_yield_for_ticker", lambda ticker: 2.0)
+        monkeypatch.setattr(_FRD_CALC_DY, lambda ticker: 2.0)
         results: dict[str, dict | None] = {}
         # 不 raise，即使 tickers 里有 results 中不存在的 key
         _calc_dividend_yields_batch(results, ["sh.600519"])
@@ -448,7 +476,7 @@ class TestEnrichMetadataSerial:
             [("行业", "酒、饮料和精制茶制造业"), ("总市值", 2.1e12), ("上市时间", "2001-08-27")]
         )
         monkeypatch.setitem(sys.modules, "akshare", fake_ak)
-        monkeypatch.setattr(frd.time, "sleep", lambda _s: None)  # 跳过限流等待
+        monkeypatch.setattr(_FRD_AKSHARESLEEP, lambda _s: None)  # 跳过限流等待
 
         base: dict[str, dict] = {
             "sh.600519": {"ticker": "sh.600519", "name": "贵州茅台", "pe_ttm": 21.0}
@@ -467,7 +495,7 @@ class TestEnrichMetadataSerial:
         fake_ak = MagicMock()
         fake_ak.stock_individual_info_em.return_value = None  # 模拟接口失败
         monkeypatch.setitem(sys.modules, "akshare", fake_ak)
-        monkeypatch.setattr(frd.time, "sleep", lambda _s: None)
+        monkeypatch.setattr(_FRD_AKSHARESLEEP, lambda _s: None)
 
         base: dict[str, dict] = {
             "sh.600519": {

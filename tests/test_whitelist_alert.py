@@ -7,7 +7,6 @@
 - _get_industry_code：进程缓存命中优先，缺失则调 baostock 并回写
 - analyze_whitelist：金融股跳过资产负债率检查，非金融股受约束
 """
-
 from __future__ import annotations
 
 import json
@@ -46,9 +45,24 @@ def _make_conn(tmp_path, rows, created=None):
 
 
 def _patch_db(monkeypatch, whitelist_alert, db_path):
-    """将 whitelist_alert 的数据库访问指向临时数据库。"""
-    monkeypatch.setattr(whitelist_alert, "get_cache_db_path", lambda: db_path)
-    monkeypatch.setattr(whitelist_alert, "get_sqlite_conn", sqlite3.connect)
+    """将 whitelist_alert 的数据库访问指向临时数据库。
+
+    _load_financial 位于 financial 子模块，_write_industry_to_cache 位于
+    industry 子模块，两者均从 scripts._utils 导入 get_cache_db_path /
+    get_sqlite_conn，故需分别打补丁。
+    """
+    monkeypatch.setattr(
+        whitelist_alert.financial, "get_cache_db_path", lambda: db_path
+    )
+    monkeypatch.setattr(
+        whitelist_alert.financial, "get_sqlite_conn", sqlite3.connect
+    )
+    monkeypatch.setattr(
+        whitelist_alert.industry, "get_cache_db_path", lambda: db_path
+    )
+    monkeypatch.setattr(
+        whitelist_alert.industry, "get_sqlite_conn", sqlite3.connect
+    )
 
 
 class TestIsFinancialIndustry:
@@ -250,7 +264,9 @@ class TestGetIndustryCode:
             baostock_called = True
             return "J99不应该被调用"
 
-        monkeypatch.setattr(whitelist_alert, "query_stock_industry", fake_query)
+        monkeypatch.setattr(
+            whitelist_alert.industry, "query_stock_industry", fake_query
+        )
 
         code = whitelist_alert._get_industry_code("sh.600036")
         assert code == "J66货币金融服务"
@@ -282,7 +298,9 @@ class TestGetIndustryCode:
 
         _patch_db(monkeypatch, whitelist_alert, db_path)
         monkeypatch.setattr(
-            whitelist_alert, "query_stock_industry", lambda code: "J67资本市场服务"
+            whitelist_alert.industry,
+            "query_stock_industry",
+            lambda code: "J67资本市场服务",
         )
         whitelist_alert._industry_cache.clear()
 
@@ -314,7 +332,9 @@ class TestGetIndustryCode:
         conn.close()
 
         _patch_db(monkeypatch, whitelist_alert, db_path)
-        monkeypatch.setattr(whitelist_alert, "query_stock_industry", lambda code: None)
+        monkeypatch.setattr(
+            whitelist_alert.industry, "query_stock_industry", lambda code: None
+        )
         whitelist_alert._industry_cache.clear()
 
         code = whitelist_alert._get_industry_code("sh.600036")
@@ -354,21 +374,26 @@ class TestAnalyzeWhitelistFinancialSkip:
 
         import scripts.whitelist_alert as wa
 
-        monkeypatch.setattr(wa, "get_cache_db_path", lambda: db_path)
-        monkeypatch.setattr(wa, "get_sqlite_conn", sqlite3.connect)
-        monkeypatch.setattr(wa, "_load_env", lambda: None)
-        monkeypatch.setattr(wa, "_get_merged_whitelist", lambda: "sh.600036,sz.000858")
-        monkeypatch.setattr(wa, "is_bse_or_hk", lambda t: False)
-        monkeypatch.setattr(wa, "load_metadata_index", lambda: {})
-        monkeypatch.setattr(wa, "_get_name", lambda t: "")
-        monkeypatch.setattr(wa, "_check_cash_flow", lambda code: None)
+        # 将财务数据库访问重定向到临时数据库（_load_financial 位于 financial 子模块）。
+        monkeypatch.setattr(wa.financial, "get_cache_db_path", lambda: db_path)
+        monkeypatch.setattr(wa.financial, "get_sqlite_conn", sqlite3.connect)
+        # analyze_whitelist 位于 orchestrator 子模块，其引用的外部名称
+        # 绑定在 orchestrator 的命名空间中，故需打补丁到 wa.orchestrator。
+        monkeypatch.setattr(wa.orchestrator, "_load_env", lambda: None)
         monkeypatch.setattr(
-            wa,
+            wa.orchestrator, "_get_merged_whitelist", lambda: "sh.600036,sz.000858"
+        )
+        monkeypatch.setattr(wa.orchestrator, "market_key", lambda t: "a")
+        monkeypatch.setattr(wa.orchestrator, "load_metadata_index", lambda: {})
+        monkeypatch.setattr(wa.orchestrator, "_get_name", lambda t: "")
+        monkeypatch.setattr(wa.orchestrator, "_check_cash_flow", lambda code: None)
+        monkeypatch.setattr(
+            wa.orchestrator,
             "_check_price_and_kline",
             lambda ticker, date_str=None: (None, None, False, False, False, False),
         )
         monkeypatch.setattr(
-            wa, "_check_liquidity_and_market_cap", lambda ticker: (None, None)
+            wa.orchestrator, "_check_liquidity_and_market_cap", lambda ticker: (None, None)
         )
         wa._industry_cache.clear()
 

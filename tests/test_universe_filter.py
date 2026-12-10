@@ -15,6 +15,8 @@ from unittest.mock import MagicMock
 import pandas as pd
 import pytest
 
+import scripts.universe.financial as uf_financial
+import scripts.universe.snapshot as uf_snapshot
 import scripts.universe_filter as uf
 from scripts.universe_filter import (
     DEFAULT_MIN_MARKET_CAP_YI,
@@ -167,7 +169,7 @@ def test_evaluate_ticker_no_data() -> None:
 
 
 def test_apply_universe_filter_missing_snapshot_returns_original(monkeypatch) -> None:
-    monkeypatch.setattr(uf, "load_universe", lambda *a, **k: None)
+    monkeypatch.setattr(uf_snapshot, "load_universe", lambda *a, **k: None)
     out = apply_universe_filter(["sh.600519", "sz.000858"], "2026-11-20", label="t")
     assert out == ["sh.600519", "sz.000858"]
 
@@ -178,7 +180,7 @@ def test_apply_universe_filter_keeps_universe(monkeypatch) -> None:
         "universe": ["sh.600519", "sz.000858", "sh.600036"],
         "rejected": {"st": ["sh.600001"], "low_liquidity": ["sz.000002"]},
     }
-    monkeypatch.setattr(uf, "load_universe", lambda *a, **k: fake_snapshot)
+    monkeypatch.setattr(uf_snapshot, "load_universe", lambda *a, **k: fake_snapshot)
     out = apply_universe_filter(
         ["sh.600519", "sz.000002", "sh.600001", "sh.600036", "hk.00700"],
         "2026-11-20",
@@ -190,7 +192,7 @@ def test_apply_universe_filter_keeps_universe(monkeypatch) -> None:
 
 def test_apply_universe_filter_drops_hk_when_keep_hk_false(monkeypatch) -> None:
     fake_snapshot = {"date": "2026-11-20", "universe": ["sh.600519"], "rejected": {}}
-    monkeypatch.setattr(uf, "load_universe", lambda *a, **k: fake_snapshot)
+    monkeypatch.setattr(uf_snapshot, "load_universe", lambda *a, **k: fake_snapshot)
     out = apply_universe_filter(
         ["sh.600519", "hk.00700"], "2026-11-20", label="t", keep_hk=False
     )
@@ -200,7 +202,7 @@ def test_apply_universe_filter_drops_hk_when_keep_hk_false(monkeypatch) -> None:
 def test_apply_universe_filter_matches_bare_code(monkeypatch) -> None:
     """快照里带前缀 sh.600519，传入裸码 600519 也能命中。"""
     fake_snapshot = {"date": "2026-11-20", "universe": ["sh.600519"], "rejected": {}}
-    monkeypatch.setattr(uf, "load_universe", lambda *a, **k: fake_snapshot)
+    monkeypatch.setattr(uf_snapshot, "load_universe", lambda *a, **k: fake_snapshot)
     out = apply_universe_filter(["600519"], "2026-11-20", label="t")
     assert out == ["600519"]
 
@@ -210,7 +212,7 @@ def test_apply_universe_filter_matches_bare_code(monkeypatch) -> None:
 
 def test_consume_universe_missing_snapshot_returns_original(monkeypatch) -> None:
     """快照缺失时回退 apply_universe_filter，原样返回。"""
-    monkeypatch.setattr(uf, "_read_snapshot", lambda *a, **k: None)
+    monkeypatch.setattr(uf_snapshot, "_read_snapshot", lambda *a, **k: None)
     out = consume_universe(["sh.600519", "sz.000858"], "2026-11-20", label="t")
     assert out == ["sh.600519", "sz.000858"]
 
@@ -221,7 +223,7 @@ def test_consume_universe_keeps_universe(monkeypatch) -> None:
         "universe": ["sh.600519", "sz.000858", "sh.600036"],
         "rejected": {"st": ["sh.600001"], "low_liquidity": ["sz.000002"]},
     }
-    monkeypatch.setattr(uf, "_read_snapshot", lambda *a, **k: fake_snapshot)
+    monkeypatch.setattr(uf_snapshot, "_read_snapshot", lambda *a, **k: fake_snapshot)
     out = consume_universe(
         ["sh.600519", "sz.000002", "sh.600001", "sh.600036", "hk.00700"],
         "2026-11-20",
@@ -233,7 +235,7 @@ def test_consume_universe_keeps_universe(monkeypatch) -> None:
 
 def test_consume_universe_drops_hk_when_keep_hk_false(monkeypatch) -> None:
     fake_snapshot = {"date": "2026-11-20", "universe": ["sh.600519"], "rejected": {}}
-    monkeypatch.setattr(uf, "_read_snapshot", lambda *a, **k: fake_snapshot)
+    monkeypatch.setattr(uf_snapshot, "_read_snapshot", lambda *a, **k: fake_snapshot)
     out = consume_universe(
         ["sh.600519", "hk.00700"], "2026-11-20", label="t", keep_hk=False
     )
@@ -243,7 +245,7 @@ def test_consume_universe_drops_hk_when_keep_hk_false(monkeypatch) -> None:
 def test_consume_universe_matches_bare_code(monkeypatch) -> None:
     """快照里带前缀 sh.600519，传入裸码 600519 也能命中。"""
     fake_snapshot = {"date": "2026-11-20", "universe": ["sh.600519"], "rejected": {}}
-    monkeypatch.setattr(uf, "_read_snapshot", lambda *a, **k: fake_snapshot)
+    monkeypatch.setattr(uf_snapshot, "_read_snapshot", lambda *a, **k: fake_snapshot)
     out = consume_universe(["600519"], "2026-11-20", label="t")
     assert out == ["600519"]
 
@@ -263,13 +265,13 @@ def test_resolve_universe_file_default_convention(monkeypatch) -> None:
 
 
 def test_load_universe_tickers_missing_returns_none(monkeypatch) -> None:
-    monkeypatch.setattr(uf, "_read_snapshot", lambda *a, **k: None)
+    monkeypatch.setattr(uf_snapshot, "_read_snapshot", lambda *a, **k: None)
     assert load_universe_tickers("2026-11-20") is None
 
 
 def test_load_universe_tickers_returns_universe(monkeypatch) -> None:
     monkeypatch.setattr(
-        uf,
+        uf_snapshot,
         "_read_snapshot",
         lambda *a, **k: {"date": "2026-11-20", "universe": ["sh.600519", "sz.000858"]},
     )
@@ -294,13 +296,63 @@ class _FakeFinancialCache:
 
 
 def test_fetch_one_financial_cache_hit_skips_akshare(monkeypatch) -> None:
-    """缓存命中时直接返回，不触发 akshare import。"""
+    """缓存命中且估值字段完整时直接返回，不触发 akshare import。"""
     monkeypatch.delitem(sys.modules, "akshare", raising=False)
-    cache = _FakeFinancialCache({"sh.600519": {"pe_ttm": 15.0}})
+    complete = {
+        "pe_ttm": 15.0, "pb": 2.0, "pcf_ttm": 5.0, "ps_ttm": 3.0,
+        "pe_percentile_5y": 40.0, "pb_percentile_5y": 30.0,
+    }
+    cache = _FakeFinancialCache({"sh.600519": complete})
     ticker, data = uf._fetch_one_financial("sh.600519", "2026-12-03", cache=cache)
     assert ticker == "sh.600519"
-    assert data == {"pe_ttm": 15.0}
+    assert data == complete
     assert "akshare" not in sys.modules
+
+
+def test_fetch_one_financial_partial_hit_backfills_valuation(
+    monkeypatch,
+) -> None:
+    """命中缓存但缺估值字段（盘中预热只写了财报段）→ 仅补估值段并写回。"""
+    import scripts.universe_filter as uf_mod
+
+    fake_ak = MagicMock()
+    fake_ak.stock_value_em.return_value = _make_val_df()
+    monkeypatch.setitem(sys.modules, "akshare", fake_ak)
+    monkeypatch.setattr(uf_financial, "_fetch_yjbb_batch", lambda: {})
+
+    partial = {"roe_single_period": 20.0, "dividend_3y_consecutive": True}
+    cache = _FakeFinancialCacheWithWrites({"sh.600519": partial})
+
+    ticker, data = uf_mod._fetch_one_financial(
+        "sh.600519", "2026-12-03", cache=cache
+    )
+
+    assert data["pe_ttm"] == 15.0  # 估值段已补
+    assert data["roe_single_period"] == 20.0  # 财报段保留
+    # 仅补估值段：未重复抓取财报/分红
+    fake_ak.stock_financial_analysis_indicator.assert_not_called()
+    fake_ak.stock_history_dividend_detail.assert_not_called()
+    # 合并结果写回缓存
+    assert len(cache.set_calls) == 1
+    assert cache.set_calls[0][2]["pe_ttm"] == 15.0
+
+
+def test_fetch_one_financial_skip_valuation(monkeypatch) -> None:
+    """include_valuation=False（盘中预热）时不抓估值段。"""
+    import scripts.universe_filter as uf_mod
+
+    fake_ak = MagicMock()
+    fake_ak.stock_value_em.return_value = _make_val_df()
+    monkeypatch.setitem(sys.modules, "akshare", fake_ak)
+    monkeypatch.setattr(uf_financial, "_fetch_yjbb_batch", lambda: {})
+
+    cache = _FakeFinancialCacheWithWrites()
+    ticker, data = uf_mod._fetch_one_financial(
+        "sh.600519", "2026-12-03", cache=cache, include_valuation=False
+    )
+
+    fake_ak.stock_value_em.assert_not_called()
+    assert "pe_ttm" not in data
 
 
 def test_fetch_financial_metrics_empty() -> None:
@@ -315,7 +367,7 @@ def test_fetch_financial_metrics_serial_parallel_consistency(monkeypatch) -> Non
     def fake_one(ticker: str, date_str: str, cache: object = None) -> tuple[str, dict]:
         return ticker, expected[ticker]
 
-    monkeypatch.setattr(uf, "_fetch_one_financial", fake_one)
+    monkeypatch.setattr(uf_financial, "_fetch_one_financial", fake_one)
     serial = uf._fetch_financial_metrics(tickers, "2026-12-03", workers=1)
     parallel = uf._fetch_financial_metrics(tickers, "2026-12-03", workers=4)
     assert serial == parallel == expected
@@ -391,7 +443,7 @@ def test_fetch_one_financial_writes_industry_to_cache(
     cache = _FakeFinancialCacheWithWrites()
 
     # mock query_stock_industry 返回金融行业代码
-    monkeypatch.setattr(uf_mod, "query_stock_industry", lambda code: "J66货币金融服务")
+    monkeypatch.setattr(uf_financial, "query_stock_industry", lambda code: "J66货币金融服务")
 
     ticker, data = uf_mod._fetch_one_financial("sh.600036", "2026-12-03", cache=cache)
 
@@ -418,7 +470,7 @@ def test_fetch_one_financial_no_industry_when_baostock_none(
 
     cache = _FakeFinancialCacheWithWrites()
 
-    monkeypatch.setattr(uf_mod, "query_stock_industry", lambda code: None)
+    monkeypatch.setattr(uf_financial, "query_stock_industry", lambda code: None)
 
     ticker, data = uf_mod._fetch_one_financial("sh.600519", "2026-12-03", cache=cache)
 
