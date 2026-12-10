@@ -18,6 +18,10 @@ from __future__ import annotations
 
 import numpy as np
 
+# ── 常量定义 ────────────────────────────────────────────────────────────────────
+# 归一化容差（用于浮点数比较）
+NORMALIZATION_EPSILON: float = 1e-6
+
 
 class DynamicPositionManager:
     """动态仓位管理器。
@@ -135,7 +139,7 @@ class DynamicPositionManager:
 
         # 再次归一化
         total = sum(allocations.values())
-        if total > 0 and abs(total - exposure) > 1e-6:
+        if total > 0 and abs(total - exposure) > NORMALIZATION_EPSILON:
             for s in allocations:
                 allocations[s] = allocations[s] / total * exposure
 

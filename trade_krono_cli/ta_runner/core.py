@@ -1,27 +1,20 @@
-"""TradingAgents-Astock 封装层（业务逻辑层）。
+"""TradingAgents-Astock 封装层核心实现。
 
-职责边界：
-  · 股票分析调度（analyze_one / analyze_batch）
-  · 报告提取与截断（_extract_reports）
-  · 决策解析（_extract_decision → InvestmentDecision）
-  · 缓存读写
-  · 结果落盘（save_results / save_raw_reports）
-
+TradingAgentsRunner 业务逻辑：调度、报告提取、决策解析、缓存读写、结果落盘。
 资源管理（LLM 密钥校验 / 适配器懒加载 / graph 初始化）由 TASession 负责。
 """
 
 from __future__ import annotations
 
 import json
+import sys
 import time
-from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from loguru import logger
 
-from trade_krono_cli.adapters import TradingAgentsAdapterImpl
 from trade_krono_cli.cache import get_cache
 from trade_krono_cli.config import Settings, get_settings
 from trade_krono_cli.errors import TradeKronoError
@@ -36,14 +29,35 @@ from trade_krono_cli.security import (
     validate_date,
     validate_ticker,
 )
-from trade_krono_cli.ta_decision import DecisionAdapter, InvestmentDecision, Signal
+from trade_krono_cli.ta_decision import DecisionAdapter, InvestmentDecision
+from trade_krono_cli.ta_runner.models import StockAnalysisResult
 from trade_krono_cli.version import compute_config_hash, get_ta_prompt_version
 
 if TYPE_CHECKING:
     from collections.abc import Callable
 
+
 # 摘要截断长度
 SUMMARY_TRUNCATE_LEN = 500
+
+_REPORT_KEYS = [
+    "market_report",
+    "sentiment_report",
+    "news_report",
+    "fundamentals_report",
+    "policy_report",
+    "hot_money_report",
+    "lockup_report",
+]
+_REPORT_ALIAS = {
+    "market_report": "market",
+    "sentiment_report": "sentiment",
+    "news_report": "news",
+    "fundamentals_report": "fundamentals",
+    "policy_report": "policy",
+    "hot_money_report": "hot_money",
+    "lockup_report": "lockup",
+}
 
 # 懒加载：首次调用时才 import，避免无密钥时直接报错
 _TRADINGAGENTS_IMPORTED = False
@@ -69,77 +83,6 @@ def clear_tradingagents_imported() -> None:
     """重置 TradingAgents 懒加载状态，用于测试隔离。"""
     global _TRADINGAGENTS_IMPORTED
     _TRADINGAGENTS_IMPORTED = False
-
-
-_REPORT_KEYS = [
-    "market_report",
-    "sentiment_report",
-    "news_report",
-    "fundamentals_report",
-    "policy_report",
-    "hot_money_report",
-    "lockup_report",
-]
-_REPORT_ALIAS = {
-    "market_report": "market",
-    "sentiment_report": "sentiment",
-    "news_report": "news",
-    "fundamentals_report": "fundamentals",
-    "policy_report": "policy",
-    "hot_money_report": "hot_money",
-    "lockup_report": "lockup",
-}
-
-
-@dataclass
-class StockAnalysisResult:
-    """单只股票的分析结果。"""
-
-    ticker: str
-    date: str
-    signal: str | None = None
-    confidence: float | None = None
-    position_size: float | None = None
-    reasoning: str | None = None
-    reports: dict[str, str] = field(default_factory=dict)
-    # 完整原始报告（永不截断，用于 RAG / 回测 / Agent memory）
-    reports_raw: dict[str, str] = field(default_factory=dict)
-    risk_assessment: str | None = None
-    decision_raw: dict | None = None
-    error: str | None = None
-    elapsed_sec: float = 0.0
-
-    # 新增：标准化投资决断（由 DecisionAdapter 解析生成）
-    investment_decision: InvestmentDecision | None = None
-    # 新增：TradingAgents 原始 final_state（供 Committee 使用）
-    final_state: dict | None = field(default_factory=dict)
-
-    def to_dict(self) -> dict:
-        d = asdict(self)
-        if self.investment_decision is not None:
-            d["investment_decision"] = self.investment_decision.to_dict()
-        return d
-
-    @property
-    def decision(self) -> InvestmentDecision:
-        """便捷访问：优先返回结构化 decision，fallback 到 legacy 字段。"""
-        if self.investment_decision is not None:
-            return self.investment_decision
-        # fallback：从 legacy 字段构造
-        sig = Signal(self.signal) if self.signal else Signal.HOLD
-        return InvestmentDecision(
-            signal=sig,
-            confidence=self.confidence or 50.0,
-            thesis=self.reasoning or "",
-        )
-
-    def is_buy(self, min_confidence: float = 30.0) -> bool:
-        d = self.decision
-        return (
-            d.signal in (Signal.BUY, Signal.OVERWEIGHT)
-            and d.confidence >= min_confidence
-            and self.error is None
-        )
 
 
 class TradingAgentsRunner:
@@ -179,7 +122,9 @@ class TradingAgentsRunner:
         self.quick_think_llm = quick_think_llm or self._settings.quick_think_llm
         self.backend_url = backend_url or self._settings.backend_url
         self.max_debate_rounds = (
-            max_debate_rounds if max_debate_rounds is not None else self._settings.max_debate_rounds
+            max_debate_rounds
+            if max_debate_rounds is not None
+            else self._settings.max_debate_rounds
         )
         self.checkpoint_enabled = (
             checkpoint_enabled
@@ -215,8 +160,13 @@ class TradingAgentsRunner:
         return self._make_adapter()
 
     def _make_adapter(self) -> Any:
-        """创建新的 adapter 实例（供 session 或测试使用）。"""
-        adapter = TradingAgentsAdapterImpl()
+        """创建新的 adapter 实例（供 session 或测试使用）。
+
+        通过运行时包属性查找 TradingAgentsAdapterImpl，以便测试可
+        patch "trade_krono_cli.ta_runner.TradingAgentsAdapterImpl"。
+        """
+        adapter_cls = sys.modules["trade_krono_cli.ta_runner"].TradingAgentsAdapterImpl
+        adapter = adapter_cls()
         adapter.load(self._settings)
         return adapter
 
@@ -290,7 +240,9 @@ class TradingAgentsRunner:
             summary[alias] = text[:SUMMARY_TRUNCATE_LEN]
         return raw, summary
 
-    def _extract_decision(self, final_state: dict) -> tuple[dict, InvestmentDecision | None]:
+    def _extract_decision(
+        self, final_state: dict
+    ) -> tuple[dict, InvestmentDecision | None]:
         """从 final_state 提取决策。
 
         返回：(legacy_dict, investment_decision)
@@ -428,12 +380,16 @@ class TradingAgentsRunner:
             result.reports_raw = raw_reports  # 存储用：完整报告
             result.risk_assessment = final_state.get("risk_debate_state", {})
             if isinstance(result.risk_assessment, (dict, list)):
-                result.risk_assessment = json.dumps(result.risk_assessment, ensure_ascii=False)
+                result.risk_assessment = json.dumps(
+                    result.risk_assessment, ensure_ascii=False
+                )
 
             result.decision_raw = legacy
             result.investment_decision = inv_decision
 
-            logger.info(f"✅ {ticker}: signal={result.signal} ({time.time() - t0:.0f}s)")
+            logger.info(
+                f"✅ {ticker}: signal={result.signal} ({time.time() - t0:.0f}s)"
+            )
 
             # 写缓存
             if self._cache:
@@ -443,7 +399,9 @@ class TradingAgentsRunner:
                     self._settings.max_risk_discuss_rounds,
                     self.output_language,
                 )
-                self._cache.set_ta(ticker, date, result.to_dict(), config_hash=_ch, prompt_ver=_pv)
+                self._cache.set_ta(
+                    ticker, date, result.to_dict(), config_hash=_ch, prompt_ver=_pv
+                )
 
         except TradeKronoError as e:
             # 已知业务错误：记录完整信息
@@ -553,3 +511,14 @@ class TradingAgentsRunner:
             return None
         with open(path, encoding="utf-8") as f:
             return json.load(f)
+
+
+__all__ = [
+    "TradingAgentsRunner",
+    "clear_tradingagents_imported",
+    "_TRADINGAGENTS_IMPORTED",
+    "_ensure_tradingagents_import",
+    "_REPORT_KEYS",
+    "_REPORT_ALIAS",
+    "SUMMARY_TRUNCATE_LEN",
+]

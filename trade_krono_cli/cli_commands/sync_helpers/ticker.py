@@ -7,6 +7,12 @@ from __future__ import annotations
 
 from loguru import logger
 
+# ── 常量定义 ────────────────────────────────────────────────────────────────────
+# 股票代码最大长度
+MAX_STOCK_CODE_LEN: int = 8
+# A股代码长度
+ASTOCK_CODE_LEN: int = 6
+
 _EXCHANGE_PREFIX: dict[str, str] = {
     "6": "sh.",  # 上交所主板 + 科创板
     "0": "sz.",  # 深交所主板
@@ -38,11 +44,11 @@ def _resolve_tickers(raw: str) -> list[str]:
                 seen.add(code)
                 result.append(code)
             continue
-        if not code.isalnum() or len(code) > 8:
+        if not code.isalnum() or len(code) > MAX_STOCK_CODE_LEN:
             # 非法字符或过长代码：跳过
             logger.warning(f"⚠️  白名单代码格式错误，已跳过: {code}")
             continue
-        if code.isdigit() and len(code) != 6:
+        if code.isdigit() and len(code) != ASTOCK_CODE_LEN:
             # 长度错误的纯数字：跳过（既不是 A 股也不是期货）
             logger.warning(f"⚠️  白名单代码格式错误，已跳过: {code}")
             continue

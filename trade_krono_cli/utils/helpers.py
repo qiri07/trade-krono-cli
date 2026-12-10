@@ -5,6 +5,8 @@
 
 from __future__ import annotations
 
+from decimal import Decimal
+
 import pandas as pd
 from loguru import logger
 
@@ -60,19 +62,39 @@ def validate_data_freshness(
     )
 
 
-def safe_float(value: str, default: float | None = None) -> float | None:
-    """安全地将字符串解析为 float，失败时返回 default。
+def safe_float(
+    value: str | float | int | Decimal | None, default: float | None = None
+) -> float | None:
+    """安全地将值转换为 float，失败时返回 default。
 
-    腾讯行情接口可能返回空串、'--' 等占位符，不应让整个函数失败。
+    支持输入类型：str、float、int、Decimal、None。
+    处理空字符串、'--'、NaN、Inf 等异常值。
+
+    Args:
+        value: 待转换的值
+        default: 转换失败时的默认值
+
+    Returns:
+        float 或 default
     """
-    if not value:
+    if value is None:
         return default
-    try:
-        f = float(value)
-        return f if not (f != f or f == float("inf") or f == float("-inf")) else default
-    except (ValueError, TypeError):
-        return default
-
-
-# 别名：保持与旧代码的兼容性
-_safe_float = safe_float
+    if isinstance(value, float):
+        return value if not (value != value or value == float("inf") or value == float("-inf")) else default
+    if isinstance(value, int):
+        return float(value)
+    if isinstance(value, Decimal):
+        try:
+            f = float(value)
+            return f if not (f != f or f == float("inf") or f == float("-inf")) else default
+        except (ValueError, TypeError):
+            return default
+    if isinstance(value, str):
+        if not value or value.strip() in ("", "--", "-"):
+            return default
+        try:
+            f = float(value.strip())
+            return f if not (f != f or f == float("inf") or f == float("-inf")) else default
+        except (ValueError, TypeError):
+            return default
+    return default

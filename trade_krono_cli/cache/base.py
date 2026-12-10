@@ -39,9 +39,6 @@ class Cache:
       · TA / Kronos：缓存 key 含 config_hash + 模型版本，配置变更自动失效
     """
 
-    # 类级别锁：所有实例共用，保护各自实例的连接集合
-    _conn_lock = threading.Lock()
-
     def __init__(self, db_path: Path | None = None, settings: Settings | None = None) -> None:
         self._db_path = db_path or ((settings or get_settings()).cache_dir / "pipeline_cache.db")
         from trade_krono_cli.config import _validate_test_isolation
@@ -50,8 +47,6 @@ class Cache:
         self._db_path.parent.mkdir(parents=True, exist_ok=True)
         # 线程本地存储：每个线程持有自己的 SQLite 连接
         self._local = threading.local()
-        # 实例级连接登记：close() 只关闭本实例创建的连接，避免误关其他 Cache 实例
-        self._all_conns: set[sqlite3.Connection] = set()
         self._init_db()
 
     @property
@@ -69,29 +64,18 @@ class Cache:
             conn.execute("PRAGMA busy_timeout=5000")
             conn.execute("PRAGMA journal_mode=WAL")
             self._local.conn = conn
-            with Cache._conn_lock:
-                self._all_conns.add(conn)
         return conn
 
     def close(self) -> None:
-        """关闭本实例所有线程的 SQLite 连接（测试清理用）。"""
-        # 先关当前线程的连接
+        """关闭当前线程的 SQLite 连接（测试清理用）。
+
+        不关闭其他线程正在使用的连接，避免跨线程导致 "Database object is already closed"。
+        """
         conn = getattr(self._local, "conn", None)
         if conn is not None:
             with contextlib.suppress(sqlite3.Error):
                 conn.close()
             self._local.conn = None
-        # 再关其他线程遗留的连接
-        with Cache._conn_lock:
-            for c in list(self._all_conns):
-                try:
-                    c.execute("SELECT 1")
-                except sqlite3.Error:
-                    # 连接已失效，跳过
-                    continue
-                with contextlib.suppress(sqlite3.Error):
-                    c.close()
-            self._all_conns.clear()
 
     def _transaction(self, fn: Callable[..., None]) -> None:
         """以事务方式执行操作。"""

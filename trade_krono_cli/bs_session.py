@@ -23,6 +23,9 @@ _bs_logged_in = False
 _bs_limiter: TokenBucket | None = None
 _bs_login_lock = threading.Lock()
 
+# 行业查询返回行的索引常量
+INDUSTRY_CODE_INDEX: int = 3  # 行: [日期, 代码, 名称, 行业代码, 分类来源]
+
 
 def _get_limiter(settings: Settings | None = None) -> TokenBucket:
     """获取（或创建）baostock 速率限制器。"""
@@ -101,7 +104,7 @@ def query_stock_industry(code: str) -> str | None:
         while rs.next():
             rows.append(rs.get_row_data())
         # 行: [日期, 代码, 名称, 行业代码(如 J66货币金融服务), 分类来源]
-        return rows[0][3] if rows and len(rows[0]) > 3 else None
+        return rows[0][INDUSTRY_CODE_INDEX] if rows and len(rows[0]) > INDUSTRY_CODE_INDEX else None
     except Exception as exc:  # noqa: BLE001
         logger.debug(f"{code} 行业查询异常: {exc}")
         return None

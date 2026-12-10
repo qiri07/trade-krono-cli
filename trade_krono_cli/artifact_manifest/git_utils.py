@@ -13,11 +13,16 @@ if TYPE_CHECKING:
 
 def _git_sha(repo_path: Path) -> tuple[str | None, str | None]:
     """返回 (full_sha, short_sha)；路径不存在或非 git repo 时返回 (None, None)。"""
+    import shutil
+
+    git_path = shutil.which("git")
+    if not git_path:
+        return None, None
     if not (repo_path / ".git").exists():
         return None, None
     try:
         result_full = subprocess.run(
-            ["git", "-C", str(repo_path), "rev-parse", "HEAD"],
+            [git_path, "-C", str(repo_path), "rev-parse", "HEAD"],
             capture_output=True,
             text=True,
             timeout=5,
@@ -27,7 +32,7 @@ def _git_sha(repo_path: Path) -> tuple[str | None, str | None]:
         full = result_full.stdout.strip()
 
         result_short = subprocess.run(
-            ["git", "-C", str(repo_path), "rev-parse", "--short=12", "HEAD"],
+            [git_path, "-C", str(repo_path), "rev-parse", "--short=12", "HEAD"],
             capture_output=True,
             text=True,
             timeout=5,
@@ -41,11 +46,16 @@ def _git_sha(repo_path: Path) -> tuple[str | None, str | None]:
 
 def _git_dirty(repo_path: Path) -> bool:
     """判断 git 仓库是否有未提交的修改。"""
+    import shutil
+
+    git_path = shutil.which("git")
+    if not git_path:
+        return False
     if not (repo_path / ".git").exists():
         return False
     try:
         result = subprocess.run(
-            ["git", "-C", str(repo_path), "status", "--porcelain"],
+            [git_path, "-C", str(repo_path), "status", "--porcelain"],
             capture_output=True,
             text=True,
             timeout=5,

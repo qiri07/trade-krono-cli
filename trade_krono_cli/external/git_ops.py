@@ -13,15 +13,21 @@ if TYPE_CHECKING:
 
 def _git(repo_path: Path, *args: str) -> tuple[int, str, str]:
     """在指定目录执行 git 命令，返回 (returncode, stdout, stderr)。"""
+    import shutil
+
+    git_path = shutil.which("git")
+    if not git_path:
+        return 1, "", "git 未安装"
     try:
         r = subprocess.run(
-            ["git", "-C", str(repo_path), *args],
+            [git_path, "-C", str(repo_path), *args],
             capture_output=True,
             text=True,
             timeout=10,
         )
         return r.returncode, r.stdout.strip(), r.stderr.strip()
     except FileNotFoundError:
+        # 竞态条件：shutil.which 找到路径但文件实际不存在
         return 1, "", "git 未安装"
     except subprocess.TimeoutExpired:
         return 1, "", "git 命令超时"

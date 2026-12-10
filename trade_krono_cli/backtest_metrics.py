@@ -18,6 +18,30 @@ from loguru import logger
 TRADING_DAYS_PER_YEAR = 252
 RISK_FREE_ANNUAL = 0.025  # 无风险利率 ~2.5%/年
 
+# ── 常量定义 ────────────────────────────────────────────────────────────────────
+# 最小数据点数（用于统计计算）
+MIN_DATA_POINTS: int = 2
+# 最小年数（用于年化计算）
+MIN_YEARS: float = 0.01
+# 标准差容差（用于除零保护）
+STD_EPSILON: float = 1e-12
+# 偏度计算最小样本数
+SKEWNESS_MIN_SAMPLES: int = 3
+# 峰度计算最小样本数
+KURTOSIS_MIN_SAMPLES: int = 4
+# 夏普比率阈值（用于归类）
+SHARPE_THRESHOLD_LOW: float = 1.0
+SHARPE_THRESHOLD_MEDIUM: float = 2.0
+SHARPE_THRESHOLD_HIGH: float = 3.0
+# 最大回撤阈值（用于归类）
+MDD_THRESHOLD_LOW: float = 10.0
+MDD_THRESHOLD_MEDIUM: float = 20.0
+MDD_THRESHOLD_HIGH: float = 30.0
+# 分期分析最小天数
+PERIOD_ANALYSIS_MIN_DAYS: int = 2
+# 分期分段数
+PERIOD_SEGMENTS: int = 4
+
 
 def compute_metrics(
     equity_curve: list[tuple[str, float]],
@@ -45,7 +69,7 @@ def compute_metrics(
 
     values = np.array([v for _, v in equity_curve], dtype=float)
     n_days = len(values)
-    if n_days < 2:
+    if n_days < MIN_DATA_POINTS:
         return {}
 
     # ── 日收益率序列 ────────────────────────────────────────────────────
@@ -70,7 +94,7 @@ def compute_metrics(
     excess_ret = daily_returns - risk_free_daily
     sharpe = (
         float(np.mean(excess_ret) / np.std(excess_ret) * np.sqrt(TRADING_DAYS_PER_YEAR))
-        if len(excess_ret) > 1 and np.std(excess_ret) > 1e-12
+        if len(excess_ret) > 1 and np.std(excess_ret) > STD_EPSILON
         else 0.0
     )
 
@@ -103,7 +127,7 @@ def compute_metrics(
 
     # ── 收益分布（手动计算偏度/峰度，兼容 numpy 2.0）─────────────────────
     def _skewness(arr: np.ndarray) -> float:
-        if len(arr) < 3:
+        if len(arr) < SKEWNESS_MIN_SAMPLES:
             return 0.0
         m = float(np.mean(arr))
         s = float(np.std(arr, ddof=1))
@@ -112,7 +136,7 @@ def compute_metrics(
         return float(np.mean(((arr - m) / s) ** 3))
 
     def _kurtosis(arr: np.ndarray) -> float:
-        if len(arr) < 4:
+        if len(arr) < KURTOSIS_MIN_SAMPLES:
             return 0.0
         m = float(np.mean(arr))
         s = float(np.std(arr, ddof=1))
@@ -123,12 +147,12 @@ def compute_metrics(
     skew = _skewness(daily_returns)
     kurt = _kurtosis(daily_returns)
     # daily_returns 已是小数形式，乘 100 转为百分比
-    best_day = float(np.max(daily_returns) * 100) if len(daily_returns) > 0 else 0.0
-    worst_day = float(np.min(daily_returns) * 100) if len(daily_returns) > 0 else 0.0
+    best_day = float(np.max(daily_returns) * 100) if len(daily_returns) > MIN_DATA_POINTS - 1 else 0.0
+    worst_day = float(np.min(daily_returns) * 100) if len(daily_returns) > MIN_DATA_POINTS - 1 else 0.0
 
     # ── 分期收益分析 ──────────────────────────────────────────────────
     period_analysis: dict[str, dict] = {}
-    if enable_period_analysis and len(equity_curve) >= 2:
+    if enable_period_analysis and len(equity_curve) >= MIN_DATA_POINTS:
         period_analysis = analyze_periods(equity_curve)
 
     return {
@@ -175,7 +199,7 @@ def analyze_periods(
     dict[str, dict]
         {时期标签: {return_pct, days, start_date, end_date}} 字典。
     """
-    if len(daily_equity) < 2:
+    if len(daily_equity) < MIN_DATA_POINTS:
         return {}
 
     df = pd.DataFrame(daily_equity, columns=["date", "value"])
@@ -187,21 +211,21 @@ def analyze_periods(
     start_date = values.index[0]
     end_date = values.index[-1]
 
-    # 自适应分期：按回测区间等分为 4 段，并加入全程统计
+    # 自适应分期：按回测区间等分为 PERIOD_SEGMENTS 段，并加入全程统计
     total_days = (end_date - start_date).days
     if total_days <= 0:
         return {}
-    segment_days = max(total_days // 4, 1)
-    segment_starts = [start_date + pd.Timedelta(days=i * segment_days) for i in range(4)]
+    segment_days = max(total_days // PERIOD_SEGMENTS, 1)
+    segment_starts = [start_date + pd.Timedelta(days=i * segment_days) for i in range(PERIOD_SEGMENTS)]
     segment_ends = [
-        min(segment_starts[i + 1] - pd.Timedelta(days=1), end_date) if i < 3 else end_date
-        for i in range(4)
+        min(segment_starts[i + 1] - pd.Timedelta(days=1), end_date) if i < PERIOD_SEGMENTS - 1 else end_date
+        for i in range(PERIOD_SEGMENTS)
     ]
     period_ranges: list[tuple[str, str, str]] = [
         ("全程", str(start_date.date()), str(end_date.date())),
     ] + [
         (f"第{i+1}段", str(segment_starts[i].date()), str(segment_ends[i].date()))
-        for i in range(4)
+        for i in range(PERIOD_SEGMENTS)
     ]
 
     for label, start_str, end_str in period_ranges:
@@ -218,7 +242,7 @@ def analyze_periods(
 
         mask = (values.index >= start) & (values.index <= end)
         subset = values[mask]
-        if len(subset) < 2:
+        if len(subset) < MIN_DATA_POINTS:
             continue
 
         ret = (subset.iloc[-1] / subset.iloc[0] - 1) * 100

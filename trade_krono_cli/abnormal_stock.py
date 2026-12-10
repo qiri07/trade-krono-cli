@@ -28,6 +28,12 @@ from loguru import logger
 
 from trade_krono_cli.utils.st_cache import cached
 
+# ── 常量定义 ────────────────────────────────────────────────────────────────────
+# 周末间隔天数：周五到周一为 3 天，>3 表示缺失交易日
+WEEKEND_GAP_DAYS: int = 3
+# K 线最小行数阈值：少于此行数视为疑似长期停牌
+MIN_KLINE_ROWS: int = 5
+
 # ═══════════════════════════════════════════════════════
 # 枚举与数据结构
 # ═══════════════════════════════════════════════════════
@@ -134,11 +140,11 @@ def check_kline_completeness(
 
     actual_days = len(df)
 
-    # 计算断点（相邻交易日间隔 > 3 日历日，即跨越周末以上）
+    # 计算断点（相邻交易日间隔 > 周末间隔天数，即跨越周末以上）
     gaps = []
     for i in range(1, len(ts)):
         delta = (ts.iloc[i] - ts.iloc[i - 1]).days
-        if delta > 3:  # 周末间隔为 3 天，>3 表示缺失交易日
+        if delta > WEEKEND_GAP_DAYS:  # 周末间隔为 3 天，>3 表示缺失交易日
             gaps.append(delta)
 
     gap_days = sum(gaps)
@@ -272,8 +278,8 @@ def _check_suspended_via_kline(
         # 其他错误（如数据不足）不归入停牌
         return False, msg
 
-    # 额外检查：如果 K 线获取成功但行数极少（<5行），也视为异常
-    if len(df) < 5:
+    # 额外检查：如果 K 线获取成功但行数极少，也视为异常
+    if len(df) < MIN_KLINE_ROWS:
         return True, f"{ticker}: K 线仅 {len(df)} 行，疑似长期停牌"
 
     return False, ""

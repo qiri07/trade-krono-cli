@@ -369,7 +369,7 @@ def identify_market_state(
     )
 
 
-def get_factor_weights_for_state(state: MarketState | str) -> dict:
+def get_factor_weights_for_state(state: MarketState | str) -> dict[str, float]:
     """根据市场状态获取因子簇权重（供 factor_clusters 使用）。"""
     from trade_krono_cli.factor_clusters import get_cluster_weights
 

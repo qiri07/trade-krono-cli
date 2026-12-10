@@ -111,7 +111,7 @@ def get_ranked_chain_for_ticker_factory(
     """
     ticker_type = ticker.split(".", maxsplit=1)[0] if "." in ticker else ticker
     cached = get_cached_ranked_chain_factory(
-        factory._rank_cache, factory._rank_lock, factory._rank_cache_ttl_sec(), ticker_type
+        factory._rank_cache, factory._rank_lock, factory.rank_cache_ttl_sec(), ticker_type
     )
     if cached is not None:
         return cached[0]

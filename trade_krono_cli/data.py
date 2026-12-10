@@ -302,7 +302,7 @@ def fetch_kline_incremental(
 
 
 def _write_merged_cache(
-    cache,
+    cache: Cache,
     ticker: str,
     df: pd.DataFrame,
     start_date: str,
@@ -311,6 +311,9 @@ def _write_merged_cache(
     adjustflag: str = "1",
 ) -> None:
     """将合并后的 K 线数据写回缓存，全部以永久缓存写入。"""
+    if df.empty:
+        logger.debug(f"📦 永久缓存跳过: {ticker} 合并数据为空，不写回")
+        return
     from trade_krono_cli.cache import _KLINE_HISTORICAL_TTL
 
     seg_start = df["timestamps"].iloc[0].strftime("%Y-%m-%d")

@@ -10,6 +10,60 @@ from typing import TYPE_CHECKING
 
 from loguru import logger
 
+# ── 常量定义 ────────────────────────────────────────────────────────────────────
+# kronos_lookback 最小值
+MIN_KRONOS_LOOKBACK: int = 10
+# kronos_pred_len 最小值
+MIN_KRONOS_PRED_LEN: int = 1
+# kronos_sample_count 最小值
+MIN_KRONOS_SAMPLE_COUNT: int = 1
+# kronos_batch_size 最小值
+MIN_KRONOS_BATCH_SIZE: int = 1
+# max_debate_rounds 最小值
+MIN_MAX_DEBATE_ROUNDS: int = 1
+# max_risk_discuss_rounds 最小值
+MIN_MAX_RISK_DISCUSS_ROUNDS: int = 1
+# baostock_sleep_sec 必须 > 0
+MIN_BAOSTOCK_SLEEP_SEC: float = 0.0
+# kronos_T 必须 > 0
+MIN_KRONOS_T: float = 0.0
+# default_min_confidence 范围
+MIN_CONFIDENCE: int = 0
+MAX_CONFIDENCE: int = 100
+# kronos_top_p 范围
+MIN_KRONOS_TOP_P: float = 0.0
+MAX_KRONOS_TOP_P: float = 1.0
+# filter_max_risk_score 范围
+MIN_RISK_SCORE: float = 0.0
+MAX_RISK_SCORE: float = 1.0
+# range 格式要求的部分数
+RANGE_PARTS_COUNT: int = 2
+# filter_new_stock_min_days 最小值
+MIN_FILTER_NEW_STOCK_DAYS: int = 5
+# kline_min_completeness 范围
+MIN_KLINE_COMPLETENESS: float = 0.0
+MAX_KLINE_COMPLETENESS: float = 1.0
+# risk_boost_multiplier 范围
+MIN_RISK_BOOST_MULTIPLIER: float = 0.0
+MAX_RISK_BOOST_MULTIPLIER: float = 5.0
+# risk_boost_diminishing_power 范围
+MIN_RISK_BOOST_POWER: float = 0.0
+MAX_RISK_BOOST_POWER: float = 1.0
+# filter_min_volume_ratio 最小值
+MIN_FILTER_VOLUME_RATIO: float = 0.0
+# TA_CACHE_MAX_AGE_DAYS 范围
+MIN_TA_CACHE_MAX_AGE_DAYS: int = 1
+MAX_TA_CACHE_MAX_AGE_DAYS: int = 365
+# RETRY_MAX_ATTEMPTS 范围
+MIN_RETRY_MAX_ATTEMPTS: int = 1
+MAX_RETRY_MAX_ATTEMPTS: int = 10
+# RETRY_BASE_DELAY 范围
+MIN_RETRY_BASE_DELAY: float = 0.0
+MAX_RETRY_BASE_DELAY: float = 60.0
+# RETRY_RATE_LIMIT_MAX_WAIT 范围
+MIN_RETRY_RATE_LIMIT_MAX_WAIT: float = 0.0
+MAX_RETRY_RATE_LIMIT_MAX_WAIT: float = 300.0
+
 if TYPE_CHECKING:
     from trade_krono_cli.config import Settings
 
@@ -23,30 +77,30 @@ def validate_settings(s: Settings) -> tuple[list[str], list[str]]:
     warnings: list[str] = []
 
     # ── 整型 / 数值下限 ─────────────────────────────────────────────────────
-    if s.kronos_lookback < 10:
-        errors.append(f"kronos_lookback={s.kronos_lookback} 必须 >= 10")
-    if s.kronos_pred_len < 1:
-        errors.append(f"kronos_pred_len={s.kronos_pred_len} 必须 >= 1")
-    if s.kronos_sample_count < 1:
-        errors.append(f"kronos_sample_count={s.kronos_sample_count} 必须 >= 1")
-    if s.kronos_batch_size < 1:
-        errors.append(f"kronos_batch_size={s.kronos_batch_size} 必须 >= 1")
-    if s.max_debate_rounds < 1:
-        errors.append(f"max_debate_rounds={s.max_debate_rounds} 必须 >= 1")
-    if s.max_risk_discuss_rounds < 1:
-        errors.append(f"max_risk_discuss_rounds={s.max_risk_discuss_rounds} 必须 >= 1")
+    if s.kronos_lookback < MIN_KRONOS_LOOKBACK:
+        errors.append(f"kronos_lookback={s.kronos_lookback} 必须 >= {MIN_KRONOS_LOOKBACK}")
+    if s.kronos_pred_len < MIN_KRONOS_PRED_LEN:
+        errors.append(f"kronos_pred_len={s.kronos_pred_len} 必须 >= {MIN_KRONOS_PRED_LEN}")
+    if s.kronos_sample_count < MIN_KRONOS_SAMPLE_COUNT:
+        errors.append(f"kronos_sample_count={s.kronos_sample_count} 必须 >= {MIN_KRONOS_SAMPLE_COUNT}")
+    if s.kronos_batch_size < MIN_KRONOS_BATCH_SIZE:
+        errors.append(f"kronos_batch_size={s.kronos_batch_size} 必须 >= {MIN_KRONOS_BATCH_SIZE}")
+    if s.max_debate_rounds < MIN_MAX_DEBATE_ROUNDS:
+        errors.append(f"max_debate_rounds={s.max_debate_rounds} 必须 >= {MIN_MAX_DEBATE_ROUNDS}")
+    if s.max_risk_discuss_rounds < MIN_MAX_RISK_DISCUSS_ROUNDS:
+        errors.append(f"max_risk_discuss_rounds={s.max_risk_discuss_rounds} 必须 >= {MIN_MAX_RISK_DISCUSS_ROUNDS}")
 
     # ── 正数约束 ────────────────────────────────────────────────────────────
-    if s.baostock_sleep_sec <= 0:
-        errors.append(f"baostock_sleep_sec={s.baostock_sleep_sec} 必须 > 0")
-    if s.kronos_T <= 0:
-        errors.append(f"kronos_T={s.kronos_T} 必须 > 0")
+    if s.baostock_sleep_sec <= MIN_BAOSTOCK_SLEEP_SEC:
+        errors.append(f"baostock_sleep_sec={s.baostock_sleep_sec} 必须 > {MIN_BAOSTOCK_SLEEP_SEC}")
+    if s.kronos_T <= MIN_KRONOS_T:
+        errors.append(f"kronos_T={s.kronos_T} 必须 > {MIN_KRONOS_T}")
 
     # ── 范围约束 ────────────────────────────────────────────────────────────
-    if not (0 <= s.default_min_confidence <= 100):
-        errors.append(f"default_min_confidence={s.default_min_confidence} 必须在 [0, 100] 范围内")
-    if not (0 < s.kronos_top_p <= 1.0):
-        errors.append(f"kronos_top_p={s.kronos_top_p} 必须在 (0, 1.0] 范围内")
+    if not (MIN_CONFIDENCE <= s.default_min_confidence <= MAX_CONFIDENCE):
+        errors.append(f"default_min_confidence={s.default_min_confidence} 必须在 [{MIN_CONFIDENCE}, {MAX_CONFIDENCE}] 范围内")
+    if not (MIN_KRONOS_TOP_P < s.kronos_top_p <= MAX_KRONOS_TOP_P):
+        errors.append(f"kronos_top_p={s.kronos_top_p} 必须在 ({MIN_KRONOS_TOP_P}, {MAX_KRONOS_TOP_P}] 范围内")
 
     # ── 非空字符串约束 ──────────────────────────────────────────────────────
     if not s.llm_provider or not s.llm_provider.strip():
@@ -64,7 +118,7 @@ def validate_settings(s: Settings) -> tuple[list[str], list[str]]:
     # market_cap_range: "low,high"
     if s.filter_market_cap_range:
         parts = [p.strip() for p in s.filter_market_cap_range.split(",") if p.strip()]
-        if len(parts) != 2:
+        if len(parts) != RANGE_PARTS_COUNT:
             errors.append(
                 f'FILTER_MARKET_CAP_RANGE={s.filter_market_cap_range} 格式应为 "low,high"',
             )
@@ -83,7 +137,7 @@ def validate_settings(s: Settings) -> tuple[list[str], list[str]]:
     ]:
         if val:
             parts = [p.strip() for p in val.split(",") if p.strip()]
-            if len(parts) != 2:
+            if len(parts) != RANGE_PARTS_COUNT:
                 errors.append(f'{name}={val} 格式应为 "low,high"')
             else:
                 try:
@@ -97,8 +151,8 @@ def validate_settings(s: Settings) -> tuple[list[str], list[str]]:
     if s.filter_max_risk_score:
         try:
             v = float(s.filter_max_risk_score)
-            if not (0 <= v <= 1):
-                errors.append(f"FILTER_MAX_RISK_SCORE={v} 必须在 [0, 1] 范围内")
+            if not (MIN_RISK_SCORE <= v <= MAX_RISK_SCORE):
+                errors.append(f"FILTER_MAX_RISK_SCORE={v} 必须在 [{MIN_RISK_SCORE}, {MAX_RISK_SCORE}] 范围内")
         except ValueError:
             errors.append(f"FILTER_MAX_RISK_SCORE={s.filter_max_risk_score} 不是合法数值")
 
@@ -106,19 +160,19 @@ def validate_settings(s: Settings) -> tuple[list[str], list[str]]:
     if s.filter_min_volume_ratio:
         try:
             v = float(s.filter_min_volume_ratio)
-            if v <= 0:
-                errors.append(f"FILTER_MIN_VOLUME_RATIO={v} 必须 > 0")
+            if v <= MIN_FILTER_VOLUME_RATIO:
+                errors.append(f"FILTER_MIN_VOLUME_RATIO={v} 必须 > {MIN_FILTER_VOLUME_RATIO}")
         except ValueError:
             errors.append(f"FILTER_MIN_VOLUME_RATIO={s.filter_min_volume_ratio} 不是合法数值")
 
     # ── 异常股票配置校验 ────────────────────────────────────────
-    if s.filter_new_stock_min_days < 5:
-        errors.append(f"FILTER_NEW_STOCK_MIN_DAYS={s.filter_new_stock_min_days} 必须 >= 5")
+    if s.filter_new_stock_min_days < MIN_FILTER_NEW_STOCK_DAYS:
+        errors.append(f"FILTER_NEW_STOCK_MIN_DAYS={s.filter_new_stock_min_days} 必须 >= {MIN_FILTER_NEW_STOCK_DAYS}")
 
     kc = s.filter_kline_min_completeness
     try:
-        if not (0 < kc <= 1.0):
-            errors.append(f"FILTER_KLINE_MIN_COMPLETENESS={kc} 必须在 (0, 1.0] 范围内")
+        if not (MIN_KLINE_COMPLETENESS < kc <= MAX_KLINE_COMPLETENESS):
+            errors.append(f"FILTER_KLINE_MIN_COMPLETENESS={kc} 必须在 ({MIN_KLINE_COMPLETENESS}, {MAX_KLINE_COMPLETENESS}] 范围内")
     except TypeError:
         errors.append(f"FILTER_KLINE_MIN_COMPLETENESS={kc} 不是合法数值")
 
@@ -137,12 +191,12 @@ def validate_settings(s: Settings) -> tuple[list[str], list[str]]:
             f"{', '.join(sorted(valid_boosters))}",
         )
 
-    if not (0 < s.risk_boost_multiplier <= 5.0):
-        errors.append(f"RISK_BOOST_MULTIPLIER={s.risk_boost_multiplier} 必须在 (0, 5.0] 范围内")
+    if not (MIN_RISK_BOOST_MULTIPLIER < s.risk_boost_multiplier <= MAX_RISK_BOOST_MULTIPLIER):
+        errors.append(f"RISK_BOOST_MULTIPLIER={s.risk_boost_multiplier} 必须在 ({MIN_RISK_BOOST_MULTIPLIER}, {MAX_RISK_BOOST_MULTIPLIER}] 范围内")
 
-    if not (0 < s.risk_boost_diminishing_power <= 1.0):
+    if not (MIN_RISK_BOOST_POWER < s.risk_boost_diminishing_power <= MAX_RISK_BOOST_POWER):
         errors.append(
-            f"RISK_BOOST_DIMINISHING_POWER={s.risk_boost_diminishing_power} 必须在 (0, 1.0] 范围内",
+            f"RISK_BOOST_DIMINISHING_POWER={s.risk_boost_diminishing_power} 必须在 ({MIN_RISK_BOOST_POWER}, {MAX_RISK_BOOST_POWER}] 范围内",
         )
 
     # ── 数据源配置校验 ─────────────────────────────────────────────────────
@@ -198,10 +252,10 @@ def validate_settings(s: Settings) -> tuple[list[str], list[str]]:
             f"DEGRADE_MODE={s.degrade_mode} 必须是以下之一: "
             f"{', '.join(sorted(valid_degrade_modes))}",
         )
-    if s.ta_cache_max_age_days < 1:
-        errors.append("TA_CACHE_MAX_AGE_DAYS 必须 >= 1")
-    elif s.ta_cache_max_age_days > 365:
-        errors.append("TA_CACHE_MAX_AGE_DAYS 不应超过 365（避免缓存过期时间过长）")
+    if s.ta_cache_max_age_days < MIN_TA_CACHE_MAX_AGE_DAYS:
+        errors.append(f"TA_CACHE_MAX_AGE_DAYS 必须 >= {MIN_TA_CACHE_MAX_AGE_DAYS}")
+    elif s.ta_cache_max_age_days > MAX_TA_CACHE_MAX_AGE_DAYS:
+        errors.append(f"TA_CACHE_MAX_AGE_DAYS 不应超过 {MAX_TA_CACHE_MAX_AGE_DAYS}（避免缓存过期时间过长）")
     # 语义校验：ta_cache_fallback_enabled 仅在 ta_cache_fallback 模式下有意义
     if s.ta_cache_fallback_enabled and s.degrade_mode != "ta_cache_fallback":
         warnings.append(
@@ -216,18 +270,18 @@ def validate_settings(s: Settings) -> tuple[list[str], list[str]]:
 def _validate_retry_policy(s: Settings) -> list[str]:
     """校验重试策略参数。"""
     errs: list[str] = []
-    if s.retry_max_attempts < 1:
-        errs.append("RETRY_MAX_ATTEMPTS 必须 >= 1")
-    elif s.retry_max_attempts > 10:
-        errs.append("RETRY_MAX_ATTEMPTS 不应超过 10（避免无限重试）")
-    if s.retry_base_delay <= 0:
-        errs.append("RETRY_BASE_DELAY 必须 > 0")
-    elif s.retry_base_delay > 60:
-        errs.append("RETRY_BASE_DELAY 不应超过 60s")
-    if s.retry_rate_limit_max_wait <= 0:
-        errs.append("RETRY_RATE_LIMIT_MAX_WAIT 必须 > 0")
-    elif s.retry_rate_limit_max_wait > 300:
-        errs.append("RETRY_RATE_LIMIT_MAX_WAIT 不应超过 300s")
+    if s.retry_max_attempts < MIN_RETRY_MAX_ATTEMPTS:
+        errs.append(f"RETRY_MAX_ATTEMPTS 必须 >= {MIN_RETRY_MAX_ATTEMPTS}")
+    elif s.retry_max_attempts > MAX_RETRY_MAX_ATTEMPTS:
+        errs.append(f"RETRY_MAX_ATTEMPTS 不应超过 {MAX_RETRY_MAX_ATTEMPTS}（避免无限重试）")
+    if s.retry_base_delay <= MIN_RETRY_BASE_DELAY:
+        errs.append(f"RETRY_BASE_DELAY 必须 > {MIN_RETRY_BASE_DELAY}")
+    elif s.retry_base_delay > MAX_RETRY_BASE_DELAY:
+        errs.append(f"RETRY_BASE_DELAY 不应超过 {MAX_RETRY_BASE_DELAY}s")
+    if s.retry_rate_limit_max_wait <= MIN_RETRY_RATE_LIMIT_MAX_WAIT:
+        errs.append(f"RETRY_RATE_LIMIT_MAX_WAIT 必须 > {MIN_RETRY_RATE_LIMIT_MAX_WAIT}")
+    elif s.retry_rate_limit_max_wait > MAX_RETRY_RATE_LIMIT_MAX_WAIT:
+        errs.append(f"RETRY_RATE_LIMIT_MAX_WAIT 不应超过 {MAX_RETRY_RATE_LIMIT_MAX_WAIT}s")
     return errs
 
 

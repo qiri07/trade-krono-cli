@@ -17,6 +17,20 @@ from dataclasses import dataclass, field
 
 from loguru import logger
 
+# ── 常量定义 ────────────────────────────────────────────────────────────────────
+# 回撤阈值：正常仓位
+DD_THRESHOLD_NORMAL: float = 0.10
+# 回撤阈值：减仓至 60%
+DD_THRESHOLD_REDUCE_60: float = 0.15
+# 回撤阈值：减仓至 0%
+DD_THRESHOLD_STOP: float = 0.20
+# 回撤恢复阈值
+DD_RECOVERY_THRESHOLD: float = 0.05
+# 线性减仓区间 10%->15% 降至 60%
+DD_REDUCE_AMOUNT_60: float = 0.40
+# 线性减仓区间 15%->20% 降至 0%
+DD_REDUCE_AMOUNT_STOP: float = 0.60
+
 
 @dataclass
 class DrawdownState:
@@ -172,14 +186,14 @@ class MaxDrawdownControl:
         if self._state.is_in_cash:
             return 0.0
 
-        if dd < 0.10:
+        if dd < DD_THRESHOLD_NORMAL:
             return 1.0
-        elif dd < 0.15:
+        elif dd < DD_THRESHOLD_REDUCE_60:
             # 10%->15% 线性降至 60%
-            return 1.0 - (dd - 0.10) / 0.05 * 0.40
-        elif dd < 0.20:
+            return 1.0 - (dd - DD_THRESHOLD_NORMAL) / (DD_THRESHOLD_REDUCE_60 - DD_THRESHOLD_NORMAL) * DD_REDUCE_AMOUNT_60
+        elif dd < DD_THRESHOLD_STOP:
             # 15%->20% 线性降至 0%
-            return 0.60 - (dd - 0.15) / 0.05 * 0.60
+            return (1.0 - DD_REDUCE_AMOUNT_60) - (dd - DD_THRESHOLD_REDUCE_60) / (DD_THRESHOLD_STOP - DD_THRESHOLD_REDUCE_60) * DD_REDUCE_AMOUNT_STOP
         else:
             return 0.0
 

@@ -8,6 +8,10 @@
 
 from __future__ import annotations
 
+# ── 常量定义 ────────────────────────────────────────────────────────────────────
+# 拆分检测最小价格历史长度
+MIN_PRICE_HISTORY_LEN: int = 2
+
 
 def detect_splits(
     prices: dict[str, float],
@@ -103,7 +107,7 @@ def detect_split_for_ticker(
     list[dict]
         拆分事件列表，每项包含 date, ticker, ratio, type, adjustment_factor。
     """
-    if not enable_split_detection or len(price_history) < 2:
+    if not enable_split_detection or len(price_history) < MIN_PRICE_HISTORY_LEN:
         return []
 
     events: list[dict] = []

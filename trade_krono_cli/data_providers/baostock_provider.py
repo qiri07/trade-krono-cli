@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import atexit
 import re
+import socket
 import threading
 from datetime import datetime
 
@@ -28,6 +29,28 @@ _HAS_BS = False
 _bs_logged_in = False
 _bs_semaphore: threading.Semaphore = threading.Semaphore(3)
 # Semaphore 允许有限并发（baostock 单会话但可容纳少量并发查询），避免全局互斥锁导致的线程退化
+
+# baostock socket 读写超时（秒）：recv() 在服务端沉默时不再无限期阻塞，
+# 避免工作线程持有信号量不释放、拖垮整个同步进程。
+_BS_SOCKET_TIMEOUT = 30
+
+
+def _apply_bs_socket_timeout() -> None:
+    """为 baostock 默认会话 socket 设置读写超时，避免 recv() 无限期阻塞。
+
+    baostock 在 login() 后将连接句柄存储于 baostock.common.context.default_socket，
+    后续所有查询复用该 socket。在此设置超时后，recv() 在服务端长时间沉默时
+    会抛出 socket.timeout，由上层统一作为会话失效处理并重新登录。
+    """
+    try:
+        import baostock.common.context as _bs_ctx  # type: ignore
+
+        sock = getattr(_bs_ctx, "default_socket", None)
+        if sock is not None:
+            sock.settimeout(_BS_SOCKET_TIMEOUT)
+    except Exception as e:
+        logger.warning(f"baostock socket 超时设置失败，后续查询可能无限期阻塞: {e}")
+
 
 # ST 标记正则（与 trading_constraints.py 保持一致）
 _ST_PATTERNS = re.compile(r"^(ST|\*ST|SST|N ST)", re.IGNORECASE)
@@ -80,11 +103,25 @@ class BaostockProvider(DataProvider):
         if _bs_logged_in:
             return
         # 注意：调用者必须已持有 _bs_semaphore
-        lg = _bs.login()  # type: ignore
+        # baostock login() 内部的 socket.connect() 与首次 recv() 均不设超时：
+        # 服务端会话失效时 connect()/recv() 会无限期阻塞，持住信号量不释放，
+        # 进而耗尽全部工作线程导致同步进程死锁。此处为新建 socket 设置默认超时，
+        # 覆盖 connect() 与登录应答的 recv()；超时后重置登录态，下一只股票将重新登录。
+        prev_timeout = socket.getdefaulttimeout()
+        socket.setdefaulttimeout(_BS_SOCKET_TIMEOUT)
+        try:
+            lg = _bs.login()  # type: ignore
+        except Exception as e:
+            _bs_logged_in = False
+            logger.warning(f"{self.name} baostock 登录异常: {str(e)[:200]}")
+            raise
+        finally:
+            socket.setdefaulttimeout(prev_timeout)
         if lg.error_code != "0":
             msg = f"baostock 登录失败: {lg.error_msg}"
             raise RuntimeError(msg)
         _bs_logged_in = True
+        _apply_bs_socket_timeout()
         logger.debug(f"✅ baostock 登录成功（{self.name} provider）")
 
     def _logout(self) -> None:
@@ -95,6 +132,21 @@ class BaostockProvider(DataProvider):
             except Exception as e:
                 logger.debug(f"{self.name} baostock logout 异常: {e}")
             _bs_logged_in = False
+
+    @staticmethod
+    def _is_bs_session_error(error_code: str) -> bool:
+        """判断错误码是否表示会话/网络失效，应重新登录后重试。"""
+        return error_code in {
+            "10001001",  # BSERR_NO_LOGIN 用户未登录
+            "10002001",  # BSERR_SOCKET_ERR 网络错误
+            "10002002",  # BSERR_CONNECT_FAIL 网络连接失败
+            "10002003",  # BSERR_CONNECT_TIMEOUT 网络连接超时
+            "10002004",  # BSERR_RECVCONNECTION_CLOSED 连接断开
+            "10002005",  # BSERR_SENDSOCK_FAIL 发送失败
+            "10002006",  # BSERR_SENDSOCK_TIMEOUT 发送超时
+            "10002007",  # BSERR_RECVSOCK_FAIL 接收错误（含 socket 超时）
+            "10002008",  # BSERR_RECVSOCK_TIMEOUT 接收超时
+        }
 
     def _query_stock_basic(self, ticker: str) -> list[dict]:
         """查询股票基本信息。"""
@@ -139,19 +191,24 @@ class BaostockProvider(DataProvider):
                     adjustflag=adjustflag,
                 )
                 if rs.error_code != "0":
-                    # 服务端会话失效：注销后重新登录再重试
-                    if rs.error_code == "10001001":  # BSERR_NO_LOGIN
-                        logger.warning(f"{self.name} 会话失效，重新登录: {ticker}")
-                        self._logout()
-                        self._ensure_login()
-                        rs = _bs.query_history_k_data_plus(  # type: ignore
-                            ticker,
-                            "date,open,high,low,close,volume,amount",
-                            start_date=start_date,
-                            end_date=end_date,
-                            frequency=frequency,
-                            adjustflag=adjustflag,
+                    # 会话失效或网络错误：注销后重新登录再重试
+                    if self._is_bs_session_error(rs.error_code):
+                        logger.warning(
+                            f"{self.name} 会话/网络错误 [{rs.error_code}]，重新登录: {ticker}"
                         )
+                        self._logout()
+                        # 仅对服务端主动返回的未登录错误做立即重试（响应快）；
+                        # 网络/接收类错误由上层重试入口按需重新登录，避免重复阻塞。
+                        if rs.error_code == "10001001":  # BSERR_NO_LOGIN
+                            self._ensure_login()
+                            rs = _bs.query_history_k_data_plus(  # type: ignore
+                                ticker,
+                                "date,open,high,low,close,volume,amount",
+                                start_date=start_date,
+                                end_date=end_date,
+                                frequency=frequency,
+                                adjustflag=adjustflag,
+                            )
                     if rs.error_code != "0":
                         logger.warning(f"{self.name} K 线查询失败 [{ticker}]: {rs.error_msg}")
                         return None
@@ -161,6 +218,9 @@ class BaostockProvider(DataProvider):
                 while rs.next():
                     rows.append(rs.get_row_data())
         except Exception as e:
+            # socket.timeout / OSError 等：会话可能已断开，重置登录状态，
+            # 下一只股票将在 _ensure_login 中重新登录
+            _bs_logged_in = False
             logger.warning(f"{self.name} K 线拉取异常 {ticker}: {str(e)[:200]}")
             return None
 

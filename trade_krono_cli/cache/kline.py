@@ -24,6 +24,9 @@ from trade_krono_cli.kline_quality import audit_kline, repair_kline
 # 数据完整性协议版本前缀（写入时拼接到数据头部，读取时验证）
 _CACHE_FMT_VERSION = b"TKC1"
 
+# 最小 pickle 数据长度（字节），用于判断是否尝试 pickle.loads 回退
+MIN_PICKLE_DATA_LENGTH: int = 4
+
 # ═════════════════════════════════════════════════════════════════════
 # 跨进程 SQLite 写入锁（P0 优化）
 #
@@ -132,7 +135,7 @@ class KlineCache:
                 pickle.UnpicklingError,
             ):
                 # pickle.loads 作为回退：仅在数据为合法 pickle 字节时执行
-                if isinstance(data, (bytes, bytearray)) and len(data) > 4:
+                if isinstance(data, (bytes, bytearray)) and len(data) > MIN_PICKLE_DATA_LENGTH:
                     # 旧格式无 hash，允许降级读取但记录警告
                     if data_hash is None:
                         logger.warning(

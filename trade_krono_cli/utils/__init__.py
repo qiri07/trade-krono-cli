@@ -12,6 +12,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+from trade_krono_cli.utils.helpers import safe_float  # noqa: F401
+
 if TYPE_CHECKING:
     from datetime import datetime
 
@@ -62,19 +64,6 @@ def merge_with_nested(obj: Any, overrides: dict) -> Any:  # noqa: ANN401 — typ
         else:
             flat[k] = v
     return obj.merge(**flat, **nested)
-
-
-def safe_float(value) -> float | None:
-    """将值安全地转为 float，None / NaN / Inf 均返回 None。"""
-    if value is None:
-        return None
-    try:
-        f = float(value)
-    except (TypeError, ValueError):
-        return None
-    if f != f or f == float("inf") or f == float("-inf"):
-        return None
-    return f
 
 
 def pd_to_datetime_safe(values: list) -> list[datetime]:

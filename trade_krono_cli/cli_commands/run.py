@@ -18,6 +18,28 @@ from trade_krono_cli.pipeline_config import PipelineConfig
 
 console: Console = Console()
 
+# ── 常量定义 ────────────────────────────────────────────────────────────────────
+# min_confidence 范围
+MIN_CONFIDENCE: int = 0
+MAX_CONFIDENCE: int = 100
+# pred_len 范围
+MIN_PRED_LEN: int = 1
+MAX_PRED_LEN: int = 365
+# lookback 范围
+MIN_LOOKBACK: int = 10
+MAX_LOOKBACK: int = 2000
+# sample_count 范围
+MIN_SAMPLE_COUNT: int = 1
+MAX_SAMPLE_COUNT: int = 50
+# max_tickers 最小值
+MIN_MAX_TICKERS: int = 1
+# risk_boost_multiplier 范围
+MIN_RISK_BOOST_MULTIPLIER: float = 0.0
+MAX_RISK_BOOST_MULTIPLIER: float = 5.0
+# risk_boost_diminishing_power 范围
+MIN_RISK_BOOST_POWER: float = 0.0
+MAX_RISK_BOOST_POWER: float = 1.0
+
 
 def run(
     tickers: str | None = typer.Option(
@@ -186,16 +208,16 @@ def run(
     # ── 运行时参数校验（补充启动时未覆盖的 CLI 参数）────────────────
     runtime_errors: list[str] = []
 
-    if not (0 <= min_confidence <= 100):
-        runtime_errors.append(f"--min-confidence={min_confidence} 必须在 [0, 100] 范围内")
-    if not (1 <= pred_len <= 365):
-        runtime_errors.append(f"--pred-len={pred_len} 必须在 [1, 365] 范围内")
-    if not (10 <= lookback <= 2000):
-        runtime_errors.append(f"--lookback={lookback} 必须在 [10, 2000] 范围内")
-    if sample_count is not None and not (1 <= sample_count <= 50):
-        runtime_errors.append(f"--sample-count={sample_count} 必须在 [1, 50] 范围内")
-    if max_tickers is not None and max_tickers < 1:
-        runtime_errors.append(f"--max-tickers={max_tickers} 必须 >= 1")
+    if not (MIN_CONFIDENCE <= min_confidence <= MAX_CONFIDENCE):
+        runtime_errors.append(f"--min-confidence={min_confidence} 必须在 [{MIN_CONFIDENCE}, {MAX_CONFIDENCE}] 范围内")
+    if not (MIN_PRED_LEN <= pred_len <= MAX_PRED_LEN):
+        runtime_errors.append(f"--pred-len={pred_len} 必须在 [{MIN_PRED_LEN}, {MAX_PRED_LEN}] 范围内")
+    if not (MIN_LOOKBACK <= lookback <= MAX_LOOKBACK):
+        runtime_errors.append(f"--lookback={lookback} 必须在 [{MIN_LOOKBACK}, {MAX_LOOKBACK}] 范围内")
+    if sample_count is not None and not (MIN_SAMPLE_COUNT <= sample_count <= MAX_SAMPLE_COUNT):
+        runtime_errors.append(f"--sample-count={sample_count} 必须在 [{MIN_SAMPLE_COUNT}, {MAX_SAMPLE_COUNT}] 范围内")
+    if max_tickers is not None and max_tickers < MIN_MAX_TICKERS:
+        runtime_errors.append(f"--max-tickers={max_tickers} 必须 >= {MIN_MAX_TICKERS}")
 
     # 评分策略校验
     valid_strategies = {"linear", "multiplicative", "rank_based"}
@@ -211,13 +233,13 @@ def run(
             f"--risk-boost-strategy={risk_boost_strategy} 必须是以下之一: "
             f"{', '.join(sorted(valid_boosters))}"
         )
-    if not (0 < risk_boost_multiplier <= 5.0):
+    if not (MIN_RISK_BOOST_MULTIPLIER < risk_boost_multiplier <= MAX_RISK_BOOST_MULTIPLIER):
         runtime_errors.append(
-            f"--risk-boost-multiplier={risk_boost_multiplier} 必须在 (0, 5.0] 范围内"
+            f"--risk-boost-multiplier={risk_boost_multiplier} 必须在 ({MIN_RISK_BOOST_MULTIPLIER}, {MAX_RISK_BOOST_MULTIPLIER}] 范围内"
         )
-    if not (0 < risk_boost_diminishing_power <= 1.0):
+    if not (MIN_RISK_BOOST_POWER < risk_boost_diminishing_power <= MAX_RISK_BOOST_POWER):
         runtime_errors.append(
-            f"--risk-boost-power={risk_boost_diminishing_power} 必须在 (0, 1.0] 范围内"
+            f"--risk-boost-power={risk_boost_diminishing_power} 必须在 ({MIN_RISK_BOOST_POWER}, {MAX_RISK_BOOST_POWER}] 范围内"
         )
 
     # 市场范围校验

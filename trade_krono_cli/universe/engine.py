@@ -27,12 +27,13 @@ import hashlib
 import json
 import time
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from loguru import logger
 
 if TYPE_CHECKING:
     from trade_krono_cli.configs.filters import FilterConfig
+    from trade_krono_cli.universe.stages import FilterStage
 
 from trade_krono_cli.universe.provider import (
     UniverseProvider,
@@ -69,7 +70,7 @@ class UniverseEngine:
     def __init__(
         self,
         provider: UniverseProvider,
-        stages: list,  # list[FilterStage]
+        stages: list[FilterStage],
         cache_dir: Path | None = None,
         cache_ttl_hours: int = 24,
     ) -> None:
@@ -216,7 +217,7 @@ class UniverseEngine:
         logger.info(f"✅ UniverseEngine 完成: {len(tickets)} 只股票进入候选池")
         return tickers
 
-    def _merge_with_metadata(self, tickets: list) -> list:
+    def _merge_with_metadata(self, tickets: list[Any]) -> list[Any]:
         """用 metadata.json 补全 ticket 中的稳定字段。
 
         数据源分层（单一来源，不重复拉取）：
@@ -309,14 +310,14 @@ class UniverseEngine:
     # ── 缓存 ─────────────────────────────────────────────────────────────────
 
     def _cache_key(self, date_key: str) -> str:
-        """基于 provider name + stages 配置 + 日期生成缓存键。"""
+        """基于 provider name + stages 配置 + 日期生成缓存键（非加密用途，使用 SHA256）。"""
         parts = [
             self._provider.name,
             str([s.name for s in self._stages]),
             date_key,
         ]
         raw = "|".join(parts)
-        return hashlib.md5(raw.encode()).hexdigest()[:16]
+        return hashlib.sha256(raw.encode()).hexdigest()[:16]
 
     def _cache_path(self, key: str) -> Path:
         return self._cache_dir / f"{key}.json"

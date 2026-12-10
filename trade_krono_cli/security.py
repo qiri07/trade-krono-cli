@@ -217,8 +217,8 @@ class TokenBucket:
 
 
 def ticker_hash(ticker: str) -> str:
-    """为 ticker 生成短哈希，用于缓存键。"""
-    return hashlib.md5(ticker.encode()).hexdigest()[:12]
+    """为 ticker 生成短哈希，用于缓存键（非加密用途，使用 SHA256）。"""
+    return hashlib.sha256(ticker.encode()).hexdigest()[:12]
 
 
 def sanitize_for_log(message: str) -> str:

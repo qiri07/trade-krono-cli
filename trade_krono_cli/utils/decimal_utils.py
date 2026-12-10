@@ -18,6 +18,8 @@ from __future__ import annotations
 
 from decimal import ROUND_HALF_UP, Decimal, getcontext
 
+from trade_krono_cli.utils.helpers import safe_float  # noqa: F401
+
 # 设置 Decimal 精度（28 位，足够金融计算）
 getcontext().prec = 28
 
@@ -198,24 +200,6 @@ def apply_cost_to_return(gross_return_pct: Decimal, cost_bps: Decimal) -> Decima
     if gross_return_pct is None or cost_bps is None:
         return Decimal("0")
     return dec_round(gross_return_pct - cost_bps / Decimal("100"), 4)
-
-
-def safe_float(value: Decimal | float | None) -> float | None:
-    """将 Decimal 安全转换为 float（用于接口兼容）。
-
-    Parameters
-    ----------
-    value : Decimal | float | None
-
-    Returns
-    -------
-    float | None
-    """
-    if value is None:
-        return None
-    if isinstance(value, float):
-        return value
-    return float(value)
 
 
 # 向后兼容别名

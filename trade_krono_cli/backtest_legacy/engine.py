@@ -1,26 +1,19 @@
-"""backtest_legacy — 基于 EvalRecord 的 A 股风格历史信号回测引擎。
+"""trade_krono_cli.backtest_legacy.engine — 经典 EvalRecord 回测引擎。
 
-这是 ``backtest_engine.py``（向量化回测引擎）之前的经典实现，保留用于
-``PredictionEvaluator`` 的预测评估回测路径，接口与返回值沿用
-``eval_data.BacktestResult``。
+从 backtest_legacy.py 拆分，保留 ``BacktestEngine`` 核心类：
+从 EvalRecord 重建交易日序列，模拟仓位管理，支持 T+1 结算、
+涨跌停成交约束、交易成本、按日/周/月调仓，以及市价/限价订单。
 
-职责（核心引擎层）：
-  · 从 EvalRecord 重建交易日序列，模拟仓位管理
-  · 支持 T+1 结算、涨跌停成交约束、交易成本（佣金/印花税/滑点）
-  · 按日调仓（rebal_weekly / rebal_monthly）或固定持仓周期（fixed_horizon）
-  · 支持市价/限价订单类型、maker/taker 手续费区分
-
-子模块职责：
-  - backtest_prices：入场价 / 出场价获取、交易日辅助
-  - backtest_metrics：绩效指标计算（夏普/卡玛/回撤/胜率/盈亏比分期分析）
-  - backtest_splits：股票拆分检测与调整
+依赖的绩效指标、仓位管理、风控、价格辅助均位于独立模块：
+  - backtest_metrics.compute_metrics
+  - backtest_position_manager.DynamicPositionManager
+  - backtest_risk_control.MaxDrawdownControl
+  - backtest_prices.get_entry_price / get_exit_price
 """
 
 from __future__ import annotations
 
 import sqlite3
-from dataclasses import dataclass
-from enum import Enum
 from typing import TYPE_CHECKING
 
 import pandas as pd
@@ -33,76 +26,17 @@ from trade_krono_cli.configs.trading import ConstraintConfig
 from trade_krono_cli.eval_data import BacktestResult
 from trade_krono_cli.trading_constraints import compute_limit_prices
 
+from .models import (
+    MIN_TRADING_DAYS,
+    CloseLog,
+    OrderType,
+    _Position,
+)
+
 if TYPE_CHECKING:
     from collections.abc import Callable
 
     from trade_krono_cli.backtest_benchmarks import BacktestRecord
-
-
-class OrderType(str, Enum):
-    """订单类型。"""
-
-    MARKET = "market"  # 市价单（立即成交）
-    LIMIT = "limit"  # 限价单（可挂单等待）
-
-
-class Side(str, Enum):
-    """交易方向。"""
-
-    BUY = "buy"
-    SELL = "sell"
-
-
-# ── 平仓结果 ─────────────────────────────────────────────────────────────────
-
-
-@dataclass
-class CloseLog:
-    """单次平仓操作的执行日志。"""
-
-    blocked: bool = False
-    blocked_reason: str = ""
-    trade_log: dict | None = None
-    net_proceeds: float = 0.0
-    order_type: str = "market"  # market | limit
-    side: str = "sell"  # buy | sell
-
-
-# ── 持仓与交易记录 ───────────────────────────────────────────────────────────
-
-
-@dataclass
-class _Position:
-    """单只股票的持仓快照。"""
-
-    ticker: str
-    entry_date: str
-    entry_price: float
-    shares: int  # 股数（A 股 100 股整数倍）
-    direction: str  # "UP" | "DOWN"
-    cost_bps: float = 0.0
-    order_type: str = "market"  # market | limit
-    is_maker: bool = False  # 是否为挂单（maker）
-
-
-@dataclass
-class TradeLog:
-    """单笔交易记录。"""
-
-    date: str
-    ticker: str
-    action: str  # BUY | SELL
-    price: float
-    shares: int
-    cost_bps: float
-    order_type: str = "market"
-    side: str = "buy"
-    pnl: float = 0.0
-
-
-# ═══════════════════════════════════════════════════════
-# 回测引擎
-# ═══════════════════════════════════════════════════════
 
 
 class BacktestEngine:
@@ -204,7 +138,7 @@ class BacktestEngine:
 
         # 按日期排序，构建交易日序列
         all_dates = sorted({r.date for r in records})
-        if len(all_dates) < 2:
+        if len(all_dates) < MIN_TRADING_DAYS:
             return BacktestResult.empty()
 
         # 模拟：每日现金 + 持仓
@@ -489,7 +423,7 @@ class BacktestEngine:
         prev_close_map: dict[str, float],
     ) -> float | None:
         """获取入场价（向后兼容，委托 backtest_prices.get_entry_price）。"""
-        from trade_krono_cli.backtest_prices import get_entry_price
+        from trade_krono_cli.backtest_prices import get_entry_price  # noqa: PLC0415
 
         resolved = self._resolve_price(ticker, date, prev_close_map)
         if resolved is None or resolved <= 0:
@@ -505,7 +439,7 @@ class BacktestEngine:
         prev_close_map: dict[str, float],
     ) -> float | None:
         """获取出场价（向后兼容，委托 backtest_prices.get_exit_price）。"""
-        from trade_krono_cli.backtest_prices import get_exit_price
+        from trade_krono_cli.backtest_prices import get_exit_price  # noqa: PLC0415
 
         resolved = self._resolve_price(ticker, date, prev_close_map)
         if resolved is None or resolved <= 0:
@@ -515,12 +449,6 @@ class BacktestEngine:
         )
 
 
-# ════════════════════════════════════════════════════════
-# 向后兼容重导出（从 backtest_prices 迁移的辅助函数）
-# ════════════════════════════════════════════════════════
-
-from trade_krono_cli.backtest_prices import (  # noqa: E402, F401
-    _month_start,  # noqa: F401
-    _next_trading_day,  # noqa: F401
-    _week_start,  # noqa: F401
-)
+__all__ = [
+    "BacktestEngine",
+]
