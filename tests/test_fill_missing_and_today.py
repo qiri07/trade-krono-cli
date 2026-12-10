@@ -352,6 +352,17 @@ class TestFetchFullRangeFallback:
             ) -> KlineData | None:
                 return _make_kline()
 
+        # 缓存为空：避免全量运行时前置测试已向缓存写入同一 ticker 数据，
+        # 导致 _merge_with_cached 合并后 n_rows 不等于新拉取的行数
+        class _EmptyCache:
+            def get_kline(self, *args: object, **kwargs: object) -> object | None:
+                return None
+
+            def set_kline(self, *args: object, **kwargs: object) -> None:
+                return None
+
+        monkeypatch.setattr("scripts.fill_missing.fetch.get_cache", lambda: _EmptyCache())
+
         factory = SimpleNamespace(
             get_provider=lambda name: _EmptyProvider() if name == "empty" else _OkProvider()
         )

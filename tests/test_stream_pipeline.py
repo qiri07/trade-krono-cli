@@ -310,8 +310,18 @@ class TestKronosRunnerStreamPredictOne:
 class TestQuantPipelineStreaming:
     """QuantPipeline.run_parallel(streaming=True) 测试。"""
 
-    def test_streaming_mode_uses_stream_pipeline(self) -> None:
+    def test_streaming_mode_uses_stream_pipeline(self, monkeypatch) -> None:
         """streaming=True 时应走 StreamPipeline 路径。"""
+        # 异常预检与实时行情依赖全局 DB/网络，全量运行时受前置测试副作用污染，
+        # 此处 mock 掉，仅验证 streaming 路径分发逻辑本身
+        monkeypatch.setattr(
+            "trade_krono_cli.pipeline.pipeline_core.precheck_stock_status",
+            lambda *args, **kwargs: {},
+        )
+        monkeypatch.setattr(
+            "trade_krono_cli.pipeline.post_processing.fetch_realtime_quote",
+            lambda ticker: {},
+        )
         from trade_krono_cli.kronos_runner import KronosForecastResult, PredictionUncertainty
         from trade_krono_cli.pipeline import QuantPipeline
         from trade_krono_cli.ta_runner import StockAnalysisResult
@@ -368,8 +378,18 @@ class TestQuantPipelineStreaming:
             mock_stream_instance.run.assert_called_once()
             assert len(merged) >= 1
 
-    def test_non_streaming_unchanged(self) -> None:
+    def test_non_streaming_unchanged(self, monkeypatch) -> None:
         """streaming=False（默认）应保持原有并行路径行为。"""
+        # 异常预检与实时行情依赖全局 DB/网络，全量运行时受前置测试副作用污染，
+        # 此处 mock 掉，仅验证非 streaming 路径行为本身
+        monkeypatch.setattr(
+            "trade_krono_cli.pipeline.pipeline_core.precheck_stock_status",
+            lambda *args, **kwargs: {},
+        )
+        monkeypatch.setattr(
+            "trade_krono_cli.pipeline.post_processing.fetch_realtime_quote",
+            lambda ticker: {},
+        )
         from trade_krono_cli.kronos_runner import KronosForecastResult, PredictionUncertainty
         from trade_krono_cli.pipeline import QuantPipeline
         from trade_krono_cli.ta_runner import StockAnalysisResult
