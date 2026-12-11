@@ -142,10 +142,10 @@ def evaluate_ticker(
     if is_st or is_st_name(metrics.name, ST_NAME_KEYWORDS):
         reasons.append("st")
 
-    if metrics.listing_days is not None:
-        if metrics.listing_days < rules.min_listing_days:
-            reasons.append("new_listing")
-    elif metrics.bars < rules.min_listing_bars:
+    # 次新判定只依据已知上市日期：元数据缺失（listing_days 为 None）时不得
+    # 凭 K 线根数不足（bars < min_listing_bars）贸然判定为次新，否则缺少
+    # ipo_date 的存量股票会被误剔除，导致前置股票池为空。
+    if metrics.listing_days is not None and metrics.listing_days < rules.min_listing_days:
         reasons.append("new_listing")
 
     if metrics.suspension_days_30d > rules.max_suspension_days_30d:
