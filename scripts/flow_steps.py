@@ -158,6 +158,25 @@ STEPS: list[Step] = [
         depends_on=["sync", "kline_repair"],
     ),
     Step(
+        name="intraday_ref_financial",
+        description=(
+            "盘中参考/财务数据预拉取（intraday_ref_financial.py）：元数据 TTL 刷新 + "
+            "财务财报段预热（缓存优先，估值段留盘后补全），供下游选步命中缓存"
+        ),
+        command=[
+            "uv",
+            "run",
+            "python",
+            "scripts/intraday_ref_financial.py",
+            "--date",
+            expected_trading_day(),
+        ],
+        enabled_by_default=True,
+        depends_on=["metadata"],
+        timeout=7200,
+        market="a",
+    ),
+    Step(
         name="universe",
         description="统一前置股票池过滤（ST/北交所/ETF/次新/停牌/低价/低流动性/市值）",
         command=["uv", "run", "python", "scripts/universe_filter.py"],
