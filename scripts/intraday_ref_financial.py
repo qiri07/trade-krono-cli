@@ -13,16 +13,16 @@
      --mode post_market 或 --mode full 单独补全。
 
 缓存与断点续传：
-  - 参数数据段：refresh_metadata_if_stale 24h TTL 增量，缓存新鲜则整段跳过。
+  - 参考数据段：refresh_metadata_if_stale 24h TTL 增量，缓存新鲜则整段跳过。
   - 财务数据段：JSON 状态文件 data_pull_state_<日期>_<模式>.json 段级记录完成
     情况，--resume 跳过已完成段；prewarm/backfill_valuation 内部 TTL 90 天，
     命中即跳过，失败项下次自动重试。
-  - 每段结束后调用 backup_all 做差异备份（源文件未变化则跳过拷贝）。
+  - 所有段结束后统一调用 backup_all 做差异备份（源文件未变化则跳过拷贝）。
   - 每段结束均打印成功/总条数，失败不阻断主流程，供 flow_runner 断点续传。
 
 模式：
-  intraday   参数数据 + 财务财报段（盘中，不依赖收盘价）
-  post_market 参数数据 + 财务估值段（盘后，依赖收盘价）
+  intraday   参考数据 + 财务财报段（盘中，不依赖收盘价）
+  post_market 参考数据 + 财务估值段（盘后，依赖收盘价）
   full       先执行 intraday，再执行 post_market
 
 用法：
@@ -30,7 +30,7 @@
   uv run python scripts/intraday_ref_financial.py
   # 盘中仅拉指定股票，限前 100 只试跑
   uv run python scripts/intraday_ref_financial.py --tickers "sh.600519,sz.000858" --limit 100
-  # 强制全量刷新参数数据（忽略 24h TTL）
+  # 强制全量刷新参考数据（忽略 24h TTL）
   uv run python scripts/intraday_ref_financial.py --force-refresh
   # 盘后补估值段（仅对已有财报段条目补 PE/PB 等）
   uv run python scripts/intraday_ref_financial.py --mode post_market
@@ -52,7 +52,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from scripts._utils import expected_trading_day  # noqa: E402
 from scripts._utils.metadata import load_metadata_index  # noqa: E402
-from scripts.backup_cache import backup_all  # noqa: E402
+from scripts.backup_cache import backup_all, get_cache_dir  # noqa: E402
 from scripts.fetch_reference_data import (  # noqa: E402
     main as fetch_metadata_main,
 )
@@ -63,10 +63,10 @@ from scripts.prewarm_financial_cache import backfill_valuation, prewarm  # noqa:
 
 # 同一 akshare 接口最大并发 2（见 AGENTS.md 并发约定与 _financial_workers）
 DEFAULT_FINANCIAL_WORKERS = 2
-# 参数数据刷新阈值（小时），与 check_data_status / metadata step 一致
+# 参考数据刷新阈值（小时），与 check_data_status / metadata step 一致
 METADATA_TTL_HOURS = 24.0
 # 断点续传状态文件目录
-STATE_DIR = Path("outputs/cache")
+STATE_DIR = get_cache_dir() / "data_pull_states"
 
 
 def _state_path(date_str: str, mode: str) -> Path:
@@ -83,7 +83,7 @@ def _load_state(date_str: str, mode: str) -> dict[str, object]:
             data = json.load(f)
         if isinstance(data, dict):
             return data
-    except (OSError, json.JSONDecodeError, ValueError):
+    except (OSError, ValueError):
         pass
     return {}
 
@@ -109,7 +109,7 @@ def _segment_done(state: dict[str, object], segment: str) -> bool:
 
 
 def _mark_segment_done(state: dict[str, object], segment: str) -> None:
-    """将指定段标记为完成并持久化。"""
+    """将指定段标记为完成。"""
     segments_val = state.get("segments")
     segments: dict[str, object]
     if isinstance(segments_val, dict):
@@ -147,18 +147,18 @@ def _resolve_tickers(
 
 
 def _run_metadata(force_refresh: bool) -> None:
-    """拉取/刷新参数数据（按 TTL 增量，或强制全量）。"""
-    logger.info("[1/3] 参数数据：名称、PE/PB、行业、上市日期、分红等")
+    """拉取/刷新参考数据（按 TTL 增量，或强制全量）。"""
+    logger.info("[1/3] 参考数据：名称、PE/PB、行业、上市日期、分红等")
     try:
         if force_refresh:
             fetch_metadata_main(tickers_input=None, resume=False, use_checkpoint=True)
         else:
             refreshed = refresh_metadata_if_stale(max_age_hours=METADATA_TTL_HOURS)
             if not refreshed:
-                logger.info("参数数据缓存新鲜（<24h），本段跳过")
-        logger.info("[1/3] 参数数据段完成")
-    except Exception as exc:  # 下游选步兜底现场抓取，此处记录后向上透传
-        logger.error(f"参数数据拉取异常（下游将兜底现场抓取）: {exc}")
+                logger.info("参考数据缓存新鲜（<24h），本段跳过")
+        logger.info("[1/3] 参考数据段完成")
+    except Exception as exc:  # noqa: BLE001 - 顶层兜底，确保 flow_runner 能捕获 step 失败
+        logger.error(f"参考数据拉取异常（下游将兜底现场抓取）: {exc}")
         raise
 
 
@@ -184,7 +184,7 @@ def _run_financial(
             ok, total = backfill_valuation(tickers, date_str, workers)
             logger.info(f"[2/3] 估值段补全完成：{ok}/{total} 只")
             _mark_segment_done(state, "valuation")
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - 顶层兜底，向上透传
             logger.error(f"估值段补全异常: {exc}")
             raise
         return
@@ -206,7 +206,7 @@ def _run_financial(
         )
         logger.info(f"[2/3] 财务缓存预热完成：{ok}/{total} 只写入 financial_cache")
         _mark_segment_done(state, "financial")
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - 顶层兜底，向上透传
         logger.error(f"财务缓存预热异常: {exc}")
         raise
 
@@ -216,20 +216,18 @@ def main(
     date_str: str | None = None,
     workers: int = DEFAULT_FINANCIAL_WORKERS,
     force_refresh: bool = False,
-    valuation_only: bool = False,
     include_valuation: bool = False,
     limit: int = 0,
     mode: str = "intraday",
     resume: bool = False,
 ) -> None:
-    """执行盘中/盘后参数 + 财务数据预拉取。
+    """执行盘中/盘后参考 + 财务数据预拉取。
 
     Args:
         tickers_input: 指定 ticker 列表（None=全量 A 股）。
         date_str: 分析日期 YYYY-MM-DD（None=最近交易日）。
         workers: 财务抓取并发度（同一 akshare 接口最大并发 2，建议不超过 2）。
-        force_refresh: 忽略参数数据 TTL，强制全量刷新。
-        valuation_only: [已废弃] 等价于 --mode post_market，仅补估值段。
+        force_refresh: 忽略参考数据 TTL，强制全量刷新。
         include_valuation: 盘中模式下也一并拉取估值段（不推荐，盘中估值为 stale）。
         limit: 仅处理前 N 只（0=全量，试跑用）。
         mode: 运行模式，intraday/post_market/full。
@@ -266,7 +264,6 @@ def main(
             state=state,
         )
         _save_state(date_str, mode, state)
-        backup_all(keep=10)
 
     if mode in ("post_market", "full"):
         _run_financial(
@@ -278,14 +275,15 @@ def main(
             state=state,
         )
         _save_state(date_str, mode, state)
-        backup_all(keep=10)
 
-    logger.info("参数/财务数据预拉取全部完成")
+    backup_all(keep=10)
+
+    logger.info("参考/财务数据预拉取全部完成")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(
-        description="盘中/盘后参数与财务数据统一预拉取（缓存优先，幂等可重跑）"
+        description="盘中/盘后参考与财务数据统一预拉取（缓存优先，幂等可重跑）"
     )
     parser.add_argument(
         "--tickers",
@@ -306,7 +304,7 @@ if __name__ == "__main__":
     parser.add_argument(
         "--force-refresh",
         action="store_true",
-        help="忽略 24h TTL，强制全量刷新参数数据",
+        help="忽略 24h TTL，强制全量刷新参考数据",
     )
     parser.add_argument(
         "--valuation-only",
@@ -328,7 +326,7 @@ if __name__ == "__main__":
         "--mode",
         choices=["intraday", "post_market", "full"],
         default="intraday",
-        help="运行模式：intraday=盘中（参数数据+财务财报段）；"
+        help="运行模式：intraday=盘中（参考数据+财务财报段）；"
         "post_market=盘后（估值段）；full=全量（盘中+盘后）",
     )
     parser.add_argument(
@@ -354,7 +352,6 @@ if __name__ == "__main__":
         date_str=args.date,
         workers=args.workers,
         force_refresh=args.force_refresh,
-        valuation_only=args.valuation_only,
         include_valuation=args.include_valuation,
         limit=args.limit,
         mode=mode,
