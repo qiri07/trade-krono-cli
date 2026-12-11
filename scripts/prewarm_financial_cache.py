@@ -178,8 +178,8 @@ def main() -> None:
     parser.add_argument(
         "--workers",
         type=int,
-        default=4,
-        help="并发度（默认 4，与 universe 财务阶段一致）",
+        default=2,
+        help="并发度（默认 2，与 universe 财务阶段一致；同一接口最大并发 2）",
     )
     parser.add_argument(
         "--limit",

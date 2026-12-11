@@ -205,7 +205,7 @@ def _scan_one(ticker: str, signals: list[str], name_map: dict[str, str]) -> Intr
 def scan(
     tickers: list[str],
     signals: list[str] | None = None,
-    max_workers: int = 4,
+    max_workers: int = 2,
     min_signals: int = 1,
     verbose: bool = True,
 ) -> list[IntradayResult]:

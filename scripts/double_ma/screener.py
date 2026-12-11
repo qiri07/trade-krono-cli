@@ -375,7 +375,7 @@ def run_full(
     api_roe: dict[str, float] = {}
     if missing_thscodes and API_KEY:
         logger.info(f"  需要从 API 获取 ROE: {len(missing_thscodes)} 只")
-        with ThreadPoolExecutor(max_workers=20) as exe:
+        with ThreadPoolExecutor(max_workers=2) as exe:
             futures = {
                 exe.submit(fetch_roe_from_api, tc): tc  # type: ignore[arg-type]
                 for tc in missing_thscodes

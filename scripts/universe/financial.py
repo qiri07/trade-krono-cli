@@ -42,11 +42,14 @@ def _fetch_quotes(tickers: list[str]) -> dict[str, Any]:
 
 
 def _financial_workers() -> int:
-    """财务抓取并发度：环境变量 UNIVERSE_FINANCIAL_WORKERS（默认 4，1-16）。"""
+    """财务抓取并发度：环境变量 UNIVERSE_FINANCIAL_WORKERS（默认 2，1-16）。
+
+    同一 akshare 接口最大并发 2，避免单接口被高频并发打满。
+    """
     try:
-        n = int(os.getenv("UNIVERSE_FINANCIAL_WORKERS", "4"))
+        n = int(os.getenv("UNIVERSE_FINANCIAL_WORKERS", "2"))
     except ValueError:
-        n = 4
+        n = 2
     return max(1, min(n, 16))
 
 

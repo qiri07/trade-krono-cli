@@ -381,11 +381,11 @@ def batch_valuations(
         else:
             pending_batches.append(batch)
 
-    # 并行请求缓存未命中的批次（默认 4 并发，避免同花顺 API 限流）
+    # 并行请求缓存未命中的批次（默认 2 并发，同一接口最大并发 2，避免同花顺 API 限流）
     if pending_batches:
         from concurrent.futures import ThreadPoolExecutor, as_completed
 
-        with ThreadPoolExecutor(max_workers=4) as executor:
+        with ThreadPoolExecutor(max_workers=2) as executor:
             futures = {executor.submit(_fetch_one_val_batch, b, cache): b for b in pending_batches}
             for future in as_completed(futures):
                 batch_result, batch_new = future.result()

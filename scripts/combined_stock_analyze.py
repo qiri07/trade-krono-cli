@@ -24,7 +24,7 @@ from trade_krono_cli.eval_data import EvalRecord
 from trade_krono_cli.research_db import ResearchDatabase
 
 # 技术分析为 I/O 密集（缓存读取 + fuyao/akshare 网络调用），线程池并行收益显著
-TA_ANALYZE_WORKERS = 4
+TA_ANALYZE_WORKERS = 2
 
 
 def _analyze_one(cand: StockCandidate, date_str: str) -> StockCandidate | None:

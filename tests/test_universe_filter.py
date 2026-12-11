@@ -382,7 +382,7 @@ def test_financial_workers_env_override(monkeypatch) -> None:
     monkeypatch.setenv("UNIVERSE_FINANCIAL_WORKERS", "0")
     assert uf._financial_workers() == 1  # 下限 1
     monkeypatch.setenv("UNIVERSE_FINANCIAL_WORKERS", "abc")
-    assert uf._financial_workers() == 4  # 非法值回退默认
+    assert uf._financial_workers() == 2  # 非法值回退默认
 
 
 # ── _fetch_one_financial 行业写入 ──────────────────────────────────────

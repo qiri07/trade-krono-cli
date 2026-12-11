@@ -159,7 +159,7 @@ def _calc_dividend_yields_batch(
 
     仅对 ``dividend_yield is None`` 的 ticker 调用 Fuyao API 补计算；
     未配置 API Key 时直接 warning 返回，不做任何网络请求。
-    使用 ThreadPoolExecutor 并发拉取（4 worker），每次 HTTP 请求在
+    使用 ThreadPoolExecutor 并发拉取（2 worker），每次 HTTP 请求在
     ``_fuyao_api_get`` 内部通过 RateLimiter 限流（每秒 2 请求），
     避免多 worker 并发时实际频率超过配置值。
 
@@ -194,7 +194,7 @@ def _calc_dividend_yields_batch(
             logger.debug(f"⚠️  {ticker} 股息率计算异常: {e}")
             return (ticker, None)
 
-    with ThreadPoolExecutor(max_workers=4) as pool:
+    with ThreadPoolExecutor(max_workers=2) as pool:
         futures = {pool.submit(_calc_one, t): t for t in missing}
         for i, fut in enumerate(as_completed(futures), 1):
             ticker, dy = fut.result()
