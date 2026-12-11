@@ -37,6 +37,7 @@ class TushareProvider(DataProvider):
     # ── 懒加载 ────────────────────────────────────────────────
 
     _ts: Any = None
+    _pro: Any = None
     _token: str = ""
 
     @classmethod
@@ -63,6 +64,14 @@ class TushareProvider(DataProvider):
             raise RuntimeError(
                 msg,
             )
+
+    @classmethod
+    def _ensure_pro(cls) -> Any:
+        """获取 tushare Pro API 实例（stock_basic 等接口位于 pro_api 下）。"""
+        cls._ensure_import()
+        if cls._pro is None:
+            cls._pro = cls._ts.pro_api()
+        return cls._pro
 
     # ── 核心接口实现 ──────────────────────────────────────────
 
@@ -168,8 +177,9 @@ class TushareProvider(DataProvider):
             if ts_code is None:
                 return None
 
-            # 基本信息
-            df = self._ts.stock_basic(
+            # 基本信息（stock_basic 位于 pro_api 下，非顶层模块）
+            pro = self._ensure_pro()
+            df = pro.stock_basic(
                 ts_code=ts_code,
                 fields="ts_code,symbol,name,area,industry,list_date,delist_date",
             )
@@ -197,8 +207,8 @@ class TushareProvider(DataProvider):
 
     def health_check(self) -> bool:
         try:
-            self._ensure_import()
-            df = self._ts.stock_basic(
+            pro = self._ensure_pro()
+            df = pro.stock_basic(
                 exchange="",
                 list_status="L",
                 fields="ts_code",

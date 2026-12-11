@@ -28,6 +28,7 @@ def provider() -> TushareProvider:
 
 def _reset_class_state() -> None:
     TushareProvider._ts = None
+    TushareProvider._pro = None
     TushareProvider._token = ""
 
 
@@ -280,8 +281,10 @@ class TestFetchMetadata:
                 "delist_date": [None],
             },
         )
+        mock_pro = MagicMock()
+        mock_pro.stock_basic.return_value = mock_df
         mock_ts = MagicMock()
-        mock_ts.stock_basic.return_value = mock_df
+        mock_ts.pro_api.return_value = mock_pro
         _reset_class_state()
         with (
             patch.dict("os.environ", {"TUSHARE_TOKEN": "fake_token"}),
@@ -304,8 +307,10 @@ class TestFetchMetadata:
                 "delist_date": [None],
             },
         )
+        mock_pro = MagicMock()
+        mock_pro.stock_basic.return_value = mock_df
         mock_ts = MagicMock()
-        mock_ts.stock_basic.return_value = mock_df
+        mock_ts.pro_api.return_value = mock_pro
         _reset_class_state()
         with (
             patch.dict("os.environ", {"TUSHARE_TOKEN": "fake_token"}),
@@ -317,8 +322,10 @@ class TestFetchMetadata:
         _reset_class_state()
 
     def test_fetch_metadata_empty_result(self, provider: TushareProvider) -> None:
+        mock_pro = MagicMock()
+        mock_pro.stock_basic.return_value = pd.DataFrame()
         mock_ts = MagicMock()
-        mock_ts.stock_basic.return_value = pd.DataFrame()
+        mock_ts.pro_api.return_value = mock_pro
         _reset_class_state()
         with (
             patch.dict("os.environ", {"TUSHARE_TOKEN": "fake_token"}),
@@ -329,8 +336,10 @@ class TestFetchMetadata:
         _reset_class_state()
 
     def test_fetch_metadata_api_exception(self, provider: TushareProvider) -> None:
+        mock_pro = MagicMock()
+        mock_pro.stock_basic.side_effect = Exception("API error")
         mock_ts = MagicMock()
-        mock_ts.stock_basic.side_effect = Exception("API error")
+        mock_ts.pro_api.return_value = mock_pro
         _reset_class_state()
         with (
             patch.dict("os.environ", {"TUSHARE_TOKEN": "fake_token"}),
@@ -411,8 +420,10 @@ class TestHealthCheck:
 
     def test_health_check_success(self, provider: TushareProvider) -> None:
         mock_df = pd.DataFrame({"ts_code": ["600519.SH"]})
+        mock_pro = MagicMock()
+        mock_pro.stock_basic.return_value = mock_df
         mock_ts = MagicMock()
-        mock_ts.stock_basic.return_value = mock_df
+        mock_ts.pro_api.return_value = mock_pro
         _reset_class_state()
         with (
             patch.dict("os.environ", {"TUSHARE_TOKEN": "fake_token"}),
@@ -422,8 +433,10 @@ class TestHealthCheck:
         _reset_class_state()
 
     def test_health_check_failure(self, provider: TushareProvider) -> None:
+        mock_pro = MagicMock()
+        mock_pro.stock_basic.side_effect = Exception("fail")
         mock_ts = MagicMock()
-        mock_ts.stock_basic.side_effect = Exception("fail")
+        mock_ts.pro_api.return_value = mock_pro
         _reset_class_state()
         with (
             patch.dict("os.environ", {"TUSHARE_TOKEN": "fake_token"}),
@@ -433,8 +446,10 @@ class TestHealthCheck:
         _reset_class_state()
 
     def test_health_check_empty_result(self, provider: TushareProvider) -> None:
+        mock_pro = MagicMock()
+        mock_pro.stock_basic.return_value = pd.DataFrame()
         mock_ts = MagicMock()
-        mock_ts.stock_basic.return_value = pd.DataFrame()
+        mock_ts.pro_api.return_value = mock_pro
         _reset_class_state()
         with (
             patch.dict("os.environ", {"TUSHARE_TOKEN": "fake_token"}),
