@@ -9,21 +9,31 @@
    ``adj=None`` 不触发 ``adj_factor``，避开其 1 次/分钟的限流；
    代价是返回不复权数据，适合补齐缺失、不参与复权比较。
 
-环境变量：需要 ``TUSHARE_TOKEN``（由 .env / load_dotenv 自动加载）。
+环境变量：需要 ``TUSHARE_TOKEN``（由 .env / load_dotenv 自动加载，仅 ``--metadata``/``--all`` 需要）。
 
 用法::
 
-    uv run python scripts/fill_missing_tushare.py --metadata        # 补齐全市场元数据
-    uv run python scripts/fill_missing_tushare.py --kline           # 补齐缺今日数据的 A 股 K 线
+    uv run python scripts/fill_missing_tushare.py --metadata          # 补齐全市场元数据（tushare stock_basic，1 次/小时）
+    uv run python scripts/fill_missing_tushare.py --metadata-fallback # 补齐全市场元数据（baostock + clist，不调用 tushare）
+    uv run python scripts/fill_missing_tushare.py --kline             # 补齐缺今日数据的 A 股 K 线
     uv run python scripts/fill_missing_tushare.py --kline --tickers sh.600519,sz.000858
-    uv run python scripts/fill_missing_tushare.py --all               # 元数据 + K 线
+    uv run python scripts/fill_missing_tushare.py --all               # 元数据 + K 线（优先 tushare）
+
+当 tushare stock_basic 触发 1 次/小时 限流不可用时，使用 ``--metadata-fallback``：
+它通过 baostock（query_stock_basic / query_stock_industry）补齐
+name / ipo_date / out_date / industry，再用东方财富 clist（f12/f14/f9/f23）
+补齐 name / pe_ttm / pb，合并进已有 metadata.json 且不覆盖已有非空字段。
 """
 
 from __future__ import annotations
 
 import json
 import os
+import ssl
 import sys
+import time
+import urllib.parse
+import urllib.request
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -40,10 +50,36 @@ from scripts.fill_missing.cli import _is_eligible_ticker  # noqa: E402
 from scripts.fill_missing.constants import INCREMENTAL_LOOKBACK_DAYS  # noqa: E402
 from scripts.fill_missing.dates import get_expected_date  # noqa: E402
 from scripts.fill_missing.fetch import _merge_with_cached, fetch_today_incremental  # noqa: E402
+from trade_krono_cli.bs_session import _ensure_bs_login  # noqa: E402
 from trade_krono_cli.cache import get_cache  # noqa: E402
 from trade_krono_cli.data_providers.factory import get_data_factory  # noqa: E402
 
 METADATA_FILE = Path("outputs/cache/metadata.json")
+
+# 东方财富 clist 批量行情接口（push2.eastmoney.com 当前环境下可直连）：
+# f12=代码, f14=名称, f9=市盈率-动态, f23=市净率；
+# fs 覆盖沪主板/科创板/深主板/中小/创业板，不含北交所与指数。
+_CLIST_URL = "https://push2.eastmoney.com/api/qt/clist/get"
+_CLIST_HEADERS = {
+    "User-Agent": (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36"
+    ),
+    "Accept": "*/*",
+    "Accept-Language": "zh-CN,zh;q=0.9",
+    "Referer": "https://quote.eastmoney.com/",
+}
+_CLIST_PARAMS = {
+    "po": "1",
+    "np": "1",
+    "ut": "bd1d9ddb04089700cf9c27f6f7426281",
+    "fltt": "2",
+    "invt": "2",
+    "fid": "f12",
+    "fs": "m:0 t:6,m:0 t:80,m:1 t:2,m:1 t:23",
+    "fields": "f12,f14,f9,f23",
+    "pz": "100",
+}
 
 
 def _get_token() -> str:
@@ -173,6 +209,234 @@ def fill_metadata() -> dict[str, int]:
     _atomic_write_metadata(existing)
     logger.info(f"tushare 元数据补齐完成：updated={updated}, skipped={skipped}, total={len(existing)}")
     return {"updated": updated, "skipped": skipped, "failed": 0}
+
+
+def _fetch_bs_basic() -> dict[str, dict[str, str | None]]:
+    """baostock query_stock_basic 全量股票基础信息，仅保留 type=="1" 的股票（剔除指数）。
+
+    返回 {ticker: {"name", "ipo_date", "out_date"}}，ticker 已是 sh.600000 格式。
+    """
+    _ensure_bs_login()
+    import baostock as bs  # type: ignore
+
+    rs = bs.query_stock_basic()  # type: ignore[union-attr]
+    if rs.error_code != "0":  # type: ignore[union-attr]
+        logger.warning(f"baostock query_stock_basic 失败: {rs.error_msg}")  # type: ignore[union-attr]
+        return {}
+    fields = list(rs.fields)  # type: ignore[union-attr]
+    idx = {f: i for i, f in enumerate(fields)}
+
+    def _cell(row: list[Any], name: str) -> str | None:
+        i = idx.get(name)
+        if i is None:
+            return None
+        v = row[i]
+        return str(v) if v else None
+
+    result: dict[str, dict[str, str | None]] = {}
+    while rs.next():  # type: ignore[union-attr]
+        row = rs.get_row_data()  # type: ignore[union-attr]
+        if _cell(row, "type") != "1":
+            continue
+        code = _cell(row, "code")
+        if not code:
+            continue
+        result[code] = {
+            "name": _cell(row, "code_name"),
+            "ipo_date": _cell(row, "ipoDate"),
+            "out_date": _cell(row, "outDate"),
+        }
+    return result
+
+
+def _fetch_bs_industry() -> dict[str, str]:
+    """baostock query_stock_industry 全量行业分类，返回 {ticker: industry}。"""
+    _ensure_bs_login()
+    import baostock as bs  # type: ignore
+
+    rs = bs.query_stock_industry()  # type: ignore[union-attr]
+    if rs.error_code != "0":  # type: ignore[union-attr]
+        logger.warning(f"baostock query_stock_industry 失败: {rs.error_msg}")  # type: ignore[union-attr]
+        return {}
+    fields = list(rs.fields)  # type: ignore[union-attr]
+    idx = {f: i for i, f in enumerate(fields)}
+
+    def _cell(row: list[Any], name: str) -> str | None:
+        i = idx.get(name)
+        if i is None:
+            return None
+        v = row[i]
+        return str(v) if v else None
+
+    result: dict[str, str] = {}
+    while rs.next():  # type: ignore[union-attr]
+        row = rs.get_row_data()  # type: ignore[union-attr]
+        code = _cell(row, "code")
+        industry = _cell(row, "industry")
+        if code and industry:
+            result[code] = industry
+    return result
+
+
+def _clist_ticker(code: str) -> str | None:
+    """6 位裸证券代码转内部 ticker（sh./sz.），北交所等其他前缀返回 None。"""
+    code = code.strip()
+    if code.startswith("6"):
+        return f"sh.{code}"
+    if code.startswith("0") or code.startswith("3"):
+        return f"sz.{code}"
+    return None
+
+
+def _clist_float(value: Any) -> float | None:
+    """把 clist 返回的 f9/f23 安全转为 float；缺失或非法返回 None。"""
+    if value in (None, "", "-", "None"):
+        return None
+    try:
+        f = float(value)
+    except (ValueError, TypeError):
+        return None
+    if f != f or abs(f) == float("inf"):
+        return None
+    return f
+
+
+def _fetch_clist_metadata() -> dict[str, dict[str, Any]]:
+    """东方财富 clist 批量拉取 f12/f14/f9/f23，返回 {ticker: {name, pe_ttm, pb}}。
+
+    分页拉取（pz=100）直至全部 total 只股票，失败最多重试 3 次，分页间短暂休眠
+    避免触发频率限制。
+    """
+    ctx = ssl.create_default_context()
+    result: dict[str, dict[str, Any]] = {}
+    pn = 1
+    max_retries = 3
+    while True:
+        params = dict(_CLIST_PARAMS)
+        params["pn"] = str(pn)
+        url = _CLIST_URL + "?" + urllib.parse.urlencode(params)
+        req = urllib.request.Request(url, headers=_CLIST_HEADERS)  # noqa: S310 - 仅访问配置中的可信行情 API
+
+        fetched = False
+        for attempt in range(max_retries):
+            try:
+                with urllib.request.urlopen(req, context=ctx, timeout=30) as resp:  # noqa: S310 - URL 来源受控
+                    data = json.loads(resp.read().decode("utf-8"))
+                fetched = True
+                break
+            except Exception as e:
+                if attempt < max_retries - 1:
+                    logger.debug(f"⚠️  clist 第 {pn} 页第 {attempt + 1} 次尝试失败: {e}，重试中")
+                    time.sleep(1.0 * (attempt + 1))
+                else:
+                    logger.warning(f"⚠️  clist 第 {pn} 页多次重试后仍失败: {e}")
+                    break
+
+        if not fetched:
+            break
+
+        diff = data.get("data", {}).get("diff", [])
+        if not diff:
+            break
+        for row in diff:
+            ticker = _clist_ticker(str(row.get("f12", "")))
+            if not ticker:
+                continue
+            result[ticker] = {
+                "name": str(row.get("f14", "")).strip() or None,
+                "pe_ttm": _clist_float(row.get("f9")),
+                "pb": _clist_float(row.get("f23")),
+            }
+
+        total = data.get("data", {}).get("total", 0)
+        if len(result) >= total:
+            break
+        pn += 1
+        time.sleep(0.6)
+
+    logger.info(f"✅ clist 元数据映射完成: {len(result)} 只")
+    return result
+
+
+def fill_metadata_fallback() -> dict[str, int]:
+    """用 baostock + 东方财富 clist 补齐元数据（tushare stock_basic 限流兜底）。
+
+    1. baostock query_stock_basic()：code / code_name / ipoDate / outDate / type / status，
+       仅保留 type=="1" 的股票，补全 name / ipo_date / out_date。
+    2. baostock query_stock_industry()：补全 industry（证监会行业分类，如 J66货币金融服务）。
+    3. 东方财富 clist：批量返回 f12/f14/f9/f23，补全 name / pe_ttm / pb。
+    4. 合并进已有 metadata.json：已有非空字段不覆盖，仅填充缺失字段；source 未填写时
+       标记为 baostock / eastmoney。
+
+    Returns:
+        {"updated": N, "skipped": M, "failed": 0/1}
+    """
+    existing = _load_existing_metadata()
+    before = dict(existing)
+
+    failed = 0
+    try:
+        bs_basic = _fetch_bs_basic()
+    except Exception as e:  # noqa: BLE001 - 任一渠道失败不应阻断整体补齐
+        logger.warning(f"baostock 基础信息获取失败，跳过: {e}")
+        bs_basic = {}
+        failed = 1
+
+    try:
+        bs_industry = _fetch_bs_industry()
+    except Exception as e:  # noqa: BLE001 - 任一渠道失败不应阻断整体补齐
+        logger.warning(f"baostock 行业信息获取失败，跳过: {e}")
+        bs_industry = {}
+        failed = 1
+
+    try:
+        clist_meta = _fetch_clist_metadata()
+    except Exception as e:  # noqa: BLE001 - 任一渠道失败不应阻断整体补齐
+        logger.warning(f"clist 元数据获取失败，跳过: {e}")
+        clist_meta = {}
+        failed = 1
+
+    all_tickers = set(existing) | set(bs_basic) | set(bs_industry) | set(clist_meta)
+    for ticker in all_tickers:
+        raw = existing.get(ticker)
+        entry = dict(raw) if isinstance(raw, dict) else {}
+        entry.setdefault("ticker", ticker)
+
+        b = bs_basic.get(ticker, {})
+        if b.get("name") and not entry.get("name"):
+            entry["name"] = b["name"]
+        if b.get("ipo_date") and not entry.get("ipo_date"):
+            entry["ipo_date"] = b["ipo_date"]
+        if b.get("out_date") and not entry.get("out_date"):
+            entry["out_date"] = b["out_date"]
+        ind = bs_industry.get(ticker)
+        if ind and not entry.get("industry"):
+            entry["industry"] = ind
+
+        c = clist_meta.get(ticker, {})
+        if c.get("name") and not entry.get("name"):
+            entry["name"] = c["name"]
+        if c.get("pe_ttm") is not None and entry.get("pe_ttm") is None:
+            entry["pe_ttm"] = c["pe_ttm"]
+        if c.get("pb") is not None and entry.get("pb") is None:
+            entry["pb"] = c["pb"]
+
+        name = entry.get("name", "")
+        entry["is_st"] = bool(entry.get("is_st")) or any(kw in name for kw in ("ST", "*ST", "退市"))
+        if not entry.get("source"):
+            entry["source"] = "baostock" if bs_basic.get(ticker) else "eastmoney"
+
+        existing[ticker] = entry
+
+    _atomic_write_metadata(existing)
+
+    updated = sum(1 for t in existing if existing[t] != before.get(t))
+    skipped = sum(1 for t in existing if existing[t] == before.get(t))
+    logger.info(
+        f"元数据兜底补齐完成：updated={updated}, skipped={skipped}, total={len(existing)}, "
+        f"baostock={len(bs_basic)}, industry={len(bs_industry)}, clist={len(clist_meta)}"
+    )
+    return {"updated": updated, "skipped": skipped, "failed": failed}
 
 
 def pd_notna(value: Any) -> bool:
@@ -357,6 +621,7 @@ def main() -> None:
 
     parser = argparse.ArgumentParser(description="使用 tushare 接口补齐缺失数据（元数据 / K 线）")
     parser.add_argument("--metadata", action="store_true", help="补齐全市场元数据（stock_basic，1 次/小时）")
+    parser.add_argument("--metadata-fallback", action="store_true", help="补齐全市场元数据（baostock + 东方财富 clist，不调用 tushare）")
     parser.add_argument("--kline", action="store_true", help="补齐 K 线（pro_bar adj=None，不复权，优先 tushare）")
     parser.add_argument("--kline-fallback", action="store_true", help="对 tushare 无数据的股票，用工厂链其他 provider 兜底补齐 K 线")
     parser.add_argument("--all", action="store_true", help="元数据 + K 线（优先 tushare）")
@@ -365,7 +630,7 @@ def main() -> None:
     parser.add_argument("--end-date", type=str, default=None, help="K 线结束日期 YYYY-MM-DD")
     args = parser.parse_args()
 
-    if not (args.metadata or args.kline or args.kline_fallback or args.all):
+    if not (args.metadata or args.metadata_fallback or args.kline or args.kline_fallback or args.all):
         parser.print_help()
         return
 
@@ -374,6 +639,14 @@ def main() -> None:
         print("📌 第一步：补齐全市场元数据（tushare stock_basic）")
         print("=" * 60)
         result = fill_metadata()
+        print(f"结果：updated={result['updated']}, skipped={result['skipped']}, failed={result['failed']}")
+        print()
+
+    if args.metadata_fallback:
+        print("=" * 60)
+        print("📌 元数据兜底补齐（baostock + 东方财富 clist，不调用 tushare）")
+        print("=" * 60)
+        result = fill_metadata_fallback()
         print(f"结果：updated={result['updated']}, skipped={result['skipped']}, failed={result['failed']}")
         print()
 
