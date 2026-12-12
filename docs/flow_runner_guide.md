@@ -2,7 +2,7 @@
 
 > 本指南覆盖 `scripts/flow_runner.py`（统一 step 注册表）、`scripts/check_data_status.py`（数据现状检查 + 补拉计划）、`scripts/fill_missing_and_today.py`（增量补拉）、`configs/providers.yaml`（provider 配置）四个新增/改造组件的用法。
 >
-> 最后更新：2026-10-30
+> 最后更新：2026-12-12
 
 ---
 
@@ -31,7 +31,7 @@ uv run python scripts/flow_runner.py run --step check
 # 单独执行「增量补拉」（读取 check 产出的 sync_plan JSON）
 uv run python scripts/flow_runner.py run --step sync
 
-# 全量串行执行所有默认开启 step（13 个；export 默认禁用）
+# 全量执行所有默认开启 step（28 个；export/sync_etf/sync_hk 默认禁用）
 uv run python scripts/flow_runner.py run --all
 
 # dry-run 预览（只打印命令，不实际执行）
@@ -50,24 +50,38 @@ uv run python scripts/flow_runner.py run --all --market hk
 
 ### 2.1 全部 step
 
-| Step | 描述 | 默认 | 命令 |
-|------|------|------|------|
-| `check` | 数据现状检查 + 补拉计划 | ✅ | `scripts/check_data_status.py` |
-| `sync` | K 线增量补拉 | ✅ | `scripts/fill_missing_and_today.py` |
-| `sync_etf` | ETF K 线同步（增量） | ✅ | `scripts/etf_history_sync.py` |
-| `metadata` | 参考数据 TTL 刷新 | ✅ | `scripts/fetch_reference_data.py` |
-| `buffett` | 巴菲特六闸门筛选 | ✅ | `tests/buffett_screen_parallel.py` |
-| `resonance` | 三线共振扫描 | ✅ | `scripts/multi_line_resonance.py` |
-| `multi_head` | 多头排列扫描 | ✅ | `scripts/multi_scan.py` |
-| `whitelist` | 白名单分析 + AI + 飞书 | ✅ | `scripts/daily_analysis.py` |
-| `double_ma` | 双均线金叉（完整模式） | ✅ | `scripts/double_ma_golden_cross.py` |
-| `macd_ma` | MACD+均线筛选 | ✅ | `scripts/macd_ma_screener.py --push $PUSH_FLAG` |
-| `combined` | 综合交集汇总 | ✅ | `scripts/combined_stock_analysis.py --push $PUSH_FLAG` |
-| `review_monthly` | 近1月上榜次数 Top 10 回顾 + 涨幅统计 + 飞书推送 | ✅ | `scripts/review_monthly_screen.py --date <日> --push <PUSH_FLAG>` |
-| `intraday` | 盘中技术信号扫描（不推送） | ✅ | `scripts/intraday_scan.py --push 0` |
-| `export` | 共享数据导出 | ❌ | `bash scripts/post_sync_export.sh` |
+| Step | 描述 | 默认 | 市场 | 命令 |
+|------|------|------|------|------|
+| `backup` | 写入前数据备份（本轮只备一次） | ✅ | all | `scripts/backup_cache.py` |
+| `check` | 数据现状检查 + 补拉计划 | ✅ | all | `scripts/check_data_status.py` |
+| `sync_tdx` | 检查本地通达信数据并导入转 QFQ | ✅ | a | `scripts/sync_tdx_local.py --apply` |
+| `sync` | K 线增量补拉（仅 A 股沪深） | ✅ | a | `scripts/fill_missing_and_today.py` |
+| `sync_etf` | ETF K 线同步（增量） | ❌ | etf | `scripts/etf_history_sync.py` |
+| `kline_repair` | K 线复权污染修复 | ✅ | a | `scripts/repair_kline_cache.py --apply --market a` |
+| `metadata` | 参考数据 TTL 刷新 | ✅ | all | `scripts/fetch_reference_data.py` |
+| `intraday_ref_financial` | 盘中参考/财务数据预拉取 | ✅ | a | `scripts/intraday_ref_financial.py` |
+| `universe` | 统一前置股票池过滤 | ✅ | all | `scripts/universe_filter.py` |
+| `buffett` | 巴菲特六闸门筛选（默认推送） | ✅ | all | `tests/buffett_screen_parallel.py` |
+| `resonance` | 三线共振扫描（默认推送） | ✅ | all | `scripts/multi_line_resonance.py` |
+| `multi_head` | 多头排列扫描（默认推送） | ✅ | all | `scripts/multi_scan.py` |
+| `whitelist` | 白名单分析 + AI 核实 + 飞书 | ✅ | all | `scripts.daily_analysis` |
+| `whitelist_alert` | 白名单异常监控与告警（默认推送） | ✅ | all | `scripts.whitelist_alert` |
+| `double_ma` | 双均线金叉（完整模式） | ✅ | all | `scripts/double_ma_golden_cross.py` |
+| `macd_ma` | MACD+均线筛选 | ✅ | all | `scripts/macd_ma_screener.py` |
+| `czsc` | 缠论信号全市场扫描 | ✅ | all | `scripts/czsc_full_scan.sh` |
+| `intraday` | 盘中技术信号扫描（默认推送） | ✅ | all | `scripts/intraday_scan.py` |
+| `sixdim` | 六维选股 | ✅ | all | `scripts.six_dim_screen` |
+| `fivemust` | 五必筛选 | ✅ | all | `scripts/a_stock_screen/cli.py --fivemust` |
+| `launch_signal` | 大行情启动信号扫描 | ✅ | all | `scripts/launch_signal_scan.py` |
+| `sync_hk` | 港股 K 线增量同步 | ❌ | hk | `scripts/full_hk_history_sync.py` |
+| `metadata_hk` | 港股基本面元数据刷新 | `SKIP_HK=0` | hk | `scripts/fetch_hk_metadata.py` |
+| `hk_screen` | 港股每日筛选 | `SKIP_HK=0` | hk | `scripts/hk_daily_screen.py` |
+| `combined` | 综合交集汇总（含回测 + 飞书推送） | ✅ | all | `scripts/combined_stock_analysis.py` |
+| `export` | 共享数据导出 | ❌ | all | `bash scripts/post_sync_export.sh` |
+| `export_obsidian` | 每日结果导出到 Obsidian | ✅ | all | `scripts/export_obsidian_results.py` |
+| `review_monthly` | 近1月上榜次数 Top 10 回顾 + 飞书 | ✅ | all | `scripts/review_monthly_screen.py` |
 
-> `export` 默认禁用，需 `--enable export` 或 `EXPORT=1` 显式开启。
+> `export` / `sync_etf` / `sync_hk` 默认禁用，需 `--enable` 显式开启或通过 env flag（`EXPORT=1` / `SKIP_ETF=0` / `SKIP_HK=0`）。
 
 ### 2.2 CLI 参数
 
@@ -78,7 +92,7 @@ uv run python scripts/flow_runner.py list
 # 单步执行
 uv run python scripts/flow_runner.py run --step <name>
 
-# 全量串行（默认开启 12 个 step）
+# 全量执行（默认开启 step，--market a 仅 A 股口径）
 uv run python scripts/flow_runner.py run --all
 
 # 临时启用默认关闭的 step
@@ -88,13 +102,19 @@ uv run python scripts/flow_runner.py run --all --enable export
 uv run python scripts/flow_runner.py run --all --disable intraday
 
 # 同时启用 + 排除
-uv run python python scripts/flow_runner.py run --all --enable export --disable intraday
+uv run python scripts/flow_runner.py run --all --enable export --disable intraday
 
 # dry-run（只打印命令，不实际执行）
 uv run python scripts/flow_runner.py run --all --dry-run
 
 # 严格模式（--all 时任一 step 失败立即停止）
 uv run python scripts/flow_runner.py run --all --strict
+
+# 断点续传（跳过当天已成功 step，从失败处继续）
+uv run python scripts/flow_runner.py run --all --resume
+
+# 强制执行所有步骤（绕过今日数据量门控）
+uv run python scripts/flow_runner.py run --all --force
 ```
 
 ### 2.3 环境 flag 透传（与旧 `daily_flow.sh` 兼容）
@@ -103,19 +123,25 @@ uv run python scripts/flow_runner.py run --all --strict
 |----------|------|----------|
 | `DRY_RUN=1` | 只打印不执行 | `--dry-run` |
 | `NO_PUSH=1` | 关闭飞书推送（`PUSH_FLAG=0`） | — |
-| `NO_SYNC=1` | 跳过 `sync` / `sync_etf` / `metadata` | `--disable sync,sync_etf,metadata` |
+| `NO_SYNC=1` | 跳过 `sync_tdx` / `sync` / `sync_etf` / `metadata` | `--disable sync_tdx,sync,sync_etf,metadata` |
 | `SKIP_ETF=1` | 跳过 `sync_etf` | `--disable sync_etf` |
+| `SKIP_HK=1` | 跳过 `metadata_hk` / `hk_screen` | `--disable metadata_hk,hk_screen` |
 | `EXPORT=1` | 启用 `export` | `--enable export` |
+| `MARKET=a/hk/all` | 市场过滤（默认 `a`） | `--market a/hk/all` |
+| `RESUME=1` | 断点续传 | `--resume` |
+| `FORCE=1` | 强制执行所有步骤 | `--force` |
 
 env flag 在 `flow_runner.py` 模块加载时读取，修改后需重新 `uv run` 才生效。
 
 ### 2.4 执行语义
 
-- **`--all` 默认行为**：按依赖拓扑序串行执行，单步失败「记录但继续」（返回码 1）。
+- **`--all` 默认行为**：按依赖拓扑序分层并行执行，同层步骤并行，层间串行；单步失败「记录但继续」（返回码 1）。
 - **`--all --strict`**：首错即停，立即返回该步退出码。
-- **`--market a/hk/all`**：按 step 注册的市场标签过滤。`a` 仅保留 `market in {"all","a"}` 的 step（过滤 `sync_hk`/`metadata_hk`/`hk_screen`/`sync_etf`），即「今日流程」默认口径；`all` 保留全部。
+- **`--market a/hk/all`**：按 step 注册的市场标签过滤。`a` 仅保留 `market in {"all","a"}` 的 step（过滤 `sync_hk`/`metadata_hk`/`hk_screen`/`sync_etf`），即「今日流程」默认口径；`all` 保留全部。`daily_flow.sh` 默认 `MARKET=a`。
 - **单步 `--step X`**：只执行 X，不影响其他 step。
-- 每步的退出码非 0 时，`flow_runner` 打印 `✗ [step] 失败（exit N）`，但不中断后续（非 strict 模式）。
+- 每步的退出码非 0 时，`flow_runner` 打印失败信息，但不中断后续（非 strict 模式）。
+- `backup` step 成功后，`sync` / `sync_etf` 自动追加 `--no-backup`，保证一轮流程只做一次前置备份。
+- `universe` 步骤成功后，将股票池快照路径写入 `TRADING_KRONO_UNIVERSE_FILE` 环境变量，供本轮后续选股 step 直接消费。
 
 ---
 
@@ -292,10 +318,10 @@ defaults:
 
 ## 6. daily_flow.sh — 兼容入口
 
-`scripts/daily_flow.sh` 已改为**薄壳**，内部调用 `flow_runner.py run --all`，env flag 自动透传：
+`scripts/daily_flow.sh` 已改为**薄壳**，内部调用 `flow_runner.py run --all --market a`，env flag 自动透传：
 
 ```bash
-# 全量串行（与历史行为一致，13 个 step，export 默认禁用）
+# 全量执行（与历史行为一致，默认仅 A 股 step，export 默认禁用）
 bash scripts/daily_flow.sh
 
 # 跳过数据同步
@@ -312,9 +338,12 @@ DRY_RUN=1 bash scripts/daily_flow.sh
 
 # 组合
 NO_SYNC=1 SKIP_ETF=1 DRY_RUN=1 bash scripts/daily_flow.sh
+
+# 全市场（含港股/ETF step）
+MARKET=all bash scripts/daily_flow.sh
 ```
 
-> 薄壳层只做 env 透传 + 调用 `flow_runner.py`，不再内联 10 个步骤命令。新增/删除 step 只需改 `flow_runner.py` 的 `STEPS` 注册表，`daily_flow.sh` 无需修改。
+> 薄壳层只做 env 透传 + 调用 `flow_runner.py`，不再内联步骤命令。新增/删除 step 只需改 `flow_runner.py` 的 `STEPS` 注册表，`daily_flow.sh` 无需修改。
 
 ---
 
@@ -323,21 +352,37 @@ NO_SYNC=1 SKIP_ETF=1 DRY_RUN=1 bash scripts/daily_flow.sh
 ### 7.1 日常全流程（含数据同步）
 
 ```bash
-# 最简：一行跑完
+# 最简：一行跑完（默认仅 A 股）
 bash scripts/daily_flow.sh
 
 # 或等价
-uv run python scripts/flow_runner.py run --all
+uv run python scripts/flow_runner.py run --all --market a
+
+# 全市场
+MARKET=all bash scripts/daily_flow.sh
 ```
 
-执行顺序：`check → sync → sync_etf → metadata → buffett → resonance → multi_head → whitelist → double_ma → macd_ma → combined → review_monthly → intraday`
+执行顺序（拓扑分层）：
+```
+L1: backup
+L2: check
+L3: sync_tdx → sync
+L4: kline_repair
+L5: metadata
+L6: intraday_ref_financial → universe
+L7: buffett → resonance → multi_head → whitelist_alert → double_ma → macd_ma → czsc → intraday → sixdim → fivemust → launch_signal
+L8: whitelist（依赖 buffett）→ combined（依赖全部上述选股 step）
+L9: export_obsidian → review_monthly（依赖 combined）
+                                  [→ export（需开启，依赖 sync）]
+                                  [港股链路：sync_hk → metadata_hk → hk_screen（仅 MARKET=all）]
+```
 
 ### 7.2 数据已同步，只跑筛选
 
 ```bash
 NO_SYNC=1 bash scripts/daily_flow.sh
 # 或
-uv run python scripts/flow_runner.py run --all --disable check,sync,sync_etf,metadata
+uv run python scripts/flow_runner.py run --all --disable sync_tdx,sync,sync_etf,kline_repair,metadata
 ```
 
 ### 7.3 先检查再补拉（分离 check / sync）
@@ -350,7 +395,7 @@ uv run python scripts/flow_runner.py run --step check
 cat outputs/results/sync_plan_$(date +%Y%m%d).json
 
 # 第二步：按计划增量补拉（不覆盖全量）
-uv run python python scripts/flow_runner.py run --step sync
+uv run python scripts/flow_runner.py run --step sync
 # 或直接调脚本（带 plan）
 uv run python scripts/fill_missing_and_today.py \
   --plan outputs/results/sync_plan_$(date +%Y%m%d).json
@@ -464,13 +509,10 @@ uv run python scripts/fetch_reference_data.py --force-refresh
 | 文件 | 类型 | 说明 |
 |------|------|------|
 | `scripts/flow_runner.py` | 新建 | 统一 step 注册表 + 执行器 |
+| `scripts/flow_steps.py` | 新建 | step 注册表（从 flow_runner.py 拆出） |
 | `scripts/check_data_status.py` | 新建 | 数据现状检查 + 补拉计划生成 |
 | `configs/providers.yaml` | 新建 | Provider 优先级链配置 |
-| `scripts/_utils.py` | 改造 | 新增 `load_provider_config` / `get_provider_chain` 改造 |
+| `scripts/_utils/flow_runner/` | 新建 | 纯逻辑层：checkpoint / execution / resolver |
 | `scripts/fill_missing_and_today.py` | 改造 | 新增 `--plan` / `--dry-run` / `--no-incremental` |
-| `scripts/etf_history_sync.py` | 改造 | 移除硬编码 provider 链，改用 `get_provider_chain` |
-| `scripts/daily_flow.sh` | 薄壳化 | 改为调用 `flow_runner.py run --all` |
-| `tests/test_flow_runner.py` | 新建 | flow_runner 测试（21 用例） |
-| `tests/test_check_data_status.py` | 新建 | check_data_status 测试（6 用例） |
-| `tests/test_fill_missing_and_today.py` | 新建 | fill_missing_and_today 测试（7 用例） |
-| `tests/test_scripts_utils.py` | 扩展 | YAML provider 配置测试（+6 用例） |
+| `scripts/daily_flow.sh` | 薄壳化 | 改为调用 `flow_runner.py run --all --market a` |
+| `tests/test_flow_runner.py` | 新建 | flow_runner 测试（47 用例） |

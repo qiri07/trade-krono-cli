@@ -69,7 +69,7 @@ outputs/            # 运行结果：缓存、报告、日志（部分已 gitign
 6. **回顾分析**：近1月上榜次数 Top 10 回顾，加 Top 10 每只股票近1月涨幅统计及新上榜 Top 5，结果推送飞书（`review_monthly` step，依赖 `combined`）
 7. **共享数据导出**：将缓存数据导出为多种格式，供下游项目直接使用
 
-## 流水线 step 注册表（25 个）
+## 流水线 step 注册表（28 个）
 
 `trade-krono-cli run --all` 按拓扑顺序执行默认启用的 step；单步可用 `--step <name>`，`--enable`/`--disable` 显式控制；`--resume` 读取 `flow_checkpoint_YYYYMMDD.json` 断点续跑，单步成功后会清除下游依赖的陈旧失败状态，允许重跑。
 
@@ -77,10 +77,12 @@ outputs/            # 运行结果：缓存、报告、日志（部分已 gitign
 |------|------|------------|----------|---------|
 | backup | 写入前数据备份（backup_cache.py；一轮流程只备一次，sync/sync_etf 自动追加 `--no-backup`） | — | 是 | 1800 |
 | check | 数据现状检查 + 补拉计划生成（check_data_status.py，补拉计划仅纳入沪深 A 股，剔除 hk./bj./ETF） | — | 是 | 3600 |
-| sync | K 线增量补拉，仅 A 股沪深（fill_missing_and_today.py --markets a） | check, backup | `NO_SYNC=0` | 7200 |
+| sync_tdx | 检查本地通达信数据并导入转 QFQ（若可用，sync_tdx_local.py） | check, backup | `NO_SYNC=0` | 3600 |
+| sync | K 线增量补拉，仅 A 股沪深（fill_missing_and_today.py --markets a） | sync_tdx, backup | `NO_SYNC=0` | 7200 |
 | sync_etf | ETF K 线增量同步（etf_history_sync.py） | sync, kline_repair | 否（需 `--enable sync_etf`） | 7200 |
 | kline_repair | K 线复权污染修复（repair_kline_cache.py --apply --market a，仅沪深 A 股） | sync | `NO_SYNC=0` | 3600 |
 | metadata | 参考数据 TTL 刷新（fetch_reference_data.py） | sync, kline_repair | `NO_SYNC=0` | 3600 |
+| intraday_ref_financial | 盘中参考/财务数据预拉取（intraday_ref_financial.py：元数据 TTL 刷新 + 财务财报段预热） | metadata | 是 | 7200 |
 | universe | 统一前置股票池过滤（ST/北交所/ETF/次新/停牌/低价/低流动性/市值） | metadata | 是 | 7200 |
 | buffett | 巴菲特六闸门筛选（并行版，tests/buffett_screen_parallel.py，默认推送） | universe | 是 | 5400 |
 | resonance | 三线共振扫描（multi_line_resonance.py，默认推送） | universe | 是 | 7200 |
@@ -93,10 +95,11 @@ outputs/            # 运行结果：缓存、报告、日志（部分已 gitign
 | intraday | 盘中技术信号扫描（默认推送） | universe | 是 | 3600 |
 | sixdim | 六维选股（逻辑/估值/位置/趋势/股东人数/量价） | universe | 是 | 7200 |
 | fivemust | 五必筛选（a_stock_screen/cli.py --fivemust） | universe | 是 | 7200 |
+| launch_signal | 大行情启动信号扫描（launch_signal_scan.py） | universe | 是 | 3600 |
 | sync_hk | 港股 K 线增量同步（full_hk_history_sync.py） | check, backup | 否（需 `--enable sync_hk`） | 7200 |
 | metadata_hk | 港股基本面元数据刷新（fetch_hk_metadata.py） | sync_hk | `SKIP_HK=0` | 7200 |
 | hk_screen | 港股每日筛选（hk_daily_screen.py，JSON 落盘 + 飞书推送） | sync_hk, metadata_hk | `SKIP_HK=0` | 1800 |
-| combined | 综合选股交集汇总（combined_stock_analysis.py，回测 + 飞书推送） | sync, buffett, resonance, multi_head, whitelist, double_ma, macd_ma, czsc, intraday, sixdim, fivemust | 是 | 10800 |
+| combined | 综合选股交集汇总（combined_stock_analysis.py，回测 + 飞书推送） | sync, buffett, resonance, multi_head, whitelist, double_ma, macd_ma, czsc, intraday, sixdim, fivemust, launch_signal | 是 | 10800 |
 | export | 共享数据导出（post_sync_export.sh，CSV/Parquet/HDF5/qlib/vnpy） | sync | `EXPORT=1` | 3600 |
 | export_obsidian | 每日结果导出到 Obsidian 知识库（export_obsidian_results.py） | combined | 是 | 600 |
 | review_monthly | 近 1 月上榜次数 Top 10 回顾 + 飞书推送（review_monthly_screen.py） | combined | 是 | 600 |

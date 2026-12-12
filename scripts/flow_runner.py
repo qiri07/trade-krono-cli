@@ -164,7 +164,7 @@ def cmd_run(
     strict: bool = False,
     resume: bool = False,
     force: bool = False,
-    market: str = "all",
+    market: str = "a",
 ) -> int:
     """run 子命令：单步或全量拓扑分层并行。
 
@@ -431,10 +431,10 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p_run.add_argument(
         "--market",
         choices=["a", "hk", "all"],
-        default="all",
+        default="a",
         help=(
             "市场过滤：a=仅 A 股（过滤港股/ETF step，「今日流程」默认口径）；"
-            "hk=仅港股；all=全部（默认）"
+            "hk=仅港股；all=全部"
         ),
     )
 

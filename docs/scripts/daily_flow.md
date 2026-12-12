@@ -2,7 +2,7 @@
 
 ## 作用
 
-一键执行每日投研流程。**本脚本已重构为薄壳**——内部不再内联各步骤命令，而是透传 env flag 并调用 `scripts/flow_runner.py run --all --market a`，由统一 step 注册表（`flow_runner.py`）实际调度步骤。
+一键执行每日投研流程。**本脚本已重构为薄壳**——内部不再内联各步骤命令，而是透传 env flag 并调用 `scripts/flow_runner.py run --all --market a`，由统一 step 注册表（`flow_runner.py` / `flow_steps.py`）实际调度步骤。
 
 **默认仅 A 股**（`--market a`）：港股（`sync_hk`/`metadata_hk`/`hk_screen`）与 ETF（`sync_etf`）step 自动过滤；需全市场时 `MARKET=all bash scripts/daily_flow.sh`。
 
@@ -37,6 +37,12 @@ EXPORT=1 bash scripts/daily_flow.sh
 
 # 组合
 NO_SYNC=1 SKIP_ETF=1 DRY_RUN=1 bash scripts/daily_flow.sh
+
+# 断点续传
+RESUME=1 bash scripts/daily_flow.sh
+
+# 强制执行所有步骤
+FORCE=1 bash scripts/daily_flow.sh
 ```
 
 ## 环境 flag（透传给 flow_runner.py）
@@ -45,17 +51,21 @@ NO_SYNC=1 SKIP_ETF=1 DRY_RUN=1 bash scripts/daily_flow.sh
 |----------|------|------|----------|
 | `DRY_RUN` | 0 | =1 时只打印命令不执行 | `--dry-run` |
 | `NO_PUSH` | 0 | =1 时关闭飞书推送（`PUSH_FLAG=0`） | — |
-| `NO_SYNC` | 0 | =1 时跳过 `sync`/`sync_etf`/`metadata` | `--disable sync,sync_etf,metadata` |
+| `NO_SYNC` | 0 | =1 时跳过 `sync_tdx`/`sync`/`sync_etf`/`kline_repair`/`metadata` | `--disable sync_tdx,sync,sync_etf,kline_repair,metadata` |
 | `SKIP_ETF` | 0 | =1 时跳过 `sync_etf` | `--disable sync_etf` |
+| `SKIP_HK` | 0 | =1 时跳过 `metadata_hk`/`hk_screen` | `--disable metadata_hk,hk_screen` |
 | `EXPORT` | 0 | =1 时启用 `export` step | `--enable export` |
 | `MARKET` | a | 市场范围：`a` 仅 A 股（过滤港股/ETF step）/ `hk` 仅港股 / `all` 全部 | `--market a/hk/all` |
+| `RESUME` | 0 | =1 时断点续传，跳过已成功 step | `--resume` |
+| `FORCE` | 0 | =1 时强制执行所有步骤（绕过数据量门控） | `--force` |
 
 > 这些 flag 在 `flow_runner.py` 模块加载时读取，由 `daily_flow.sh` 的 `export` 行透传，无需在命令行额外指定。
 
 ## 执行顺序
 
 ```
-backup → check → sync → kline_repair → metadata → universe
+backup → check → sync_tdx → sync → kline_repair → metadata
+→ intraday_ref_financial → universe
 → buffett / resonance / multi_head / whitelist_alert / double_ma / macd_ma
 → czsc / intraday / sixdim / fivemust / launch_signal（同层并行）
 → whitelist → combined → export_obsidian / review_monthly
@@ -90,4 +100,4 @@ uv run python scripts/flow_runner.py run --all --disable intraday
 
 ## 历史说明
 
-本脚本原先内联 10 个步骤命令（~120 行）。2026-10-30 重构为薄壳（~30 行），把步骤注册、依赖管理、enable/disable 逻辑统一收敛到 `scripts/flow_runner.py`，新增/删除 step 只需改注册表，本文件无需再动。
+本脚本原先内联 10 个步骤命令（~120 行）。2026-10-30 重构为薄壳（~30 行），把步骤注册、依赖管理、enable/disable 逻辑统一收敛到 `scripts/flow_runner.py` / `flow_steps.py`，新增/删除 step 只需改注册表，本文件无需再动。
