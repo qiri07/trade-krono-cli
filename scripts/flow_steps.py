@@ -355,7 +355,7 @@ STEPS: list[Step] = [
     ),
     Step(
         name="launch_signal",
-        description="大行情启动信号扫描（launch_signal_scan.py）",
+        description="大行情启动信号扫描（launch_signal_scan.py；首轮无信号时自动放宽阈值重跑）",
         command=[
             "uv",
             "run",
@@ -365,6 +365,8 @@ STEPS: list[Step] = [
             expected_trading_day(),
             "--push",
             str(PUSH_FLAG),
+            "--tune-mode",
+            "auto",
         ],
         enabled_by_default=True,
         depends_on=["universe"],
