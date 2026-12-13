@@ -66,8 +66,9 @@ def get_kline_cached(
     """从缓存或 SQLite 获取单只股票的日线 DataFrame。
 
     缓存命中时直接返回内存副本（不拷贝，调用方应按需自行 .copy()）。
-    缓存未命中时从 kline_cache 读取该 ticker 最新的一条记录（按 end 降序），
-    反序列化后写入缓存。
+    缓存未命中时从 kline_cache 读取该 ticker 数据最全的一条记录（优先选取
+    序列化体积最大的片段，体积相同时取 end 最晚的那条），避免“今日单行”
+    短段遮挡完整历史；反序列化后写入缓存。
 
     Parameters
     ----------
@@ -134,7 +135,14 @@ def get_kline_cached(
 
 
 def _load_from_sqlite(norm_ticker: str, db_path: str | None) -> pd.DataFrame | None:
-    """从 kline_cache 读取单只股票最新一条 K 线记录。"""
+    """从 kline_cache 读取单只股票的 K 线记录。
+
+    同一只股票可能存在多个重叠片段（增量同步按天追加新片段、复权修复后
+    产生新版本等）。按 `end` 降序取第一条会把体积极小的“今日单行”
+    片段选中，从而遮挡完整历史片段，导致下游选股步骤因 K 线长度不足
+    全军覆没。因此优先选取序列化体积最大（即包含行数最多、历史最完整）
+    的片段，体积相同时再取 `end` 最晚的那条。
+    """
     from scripts._utils.metadata import get_cache_db_path
 
     if db_path is None:
@@ -144,7 +152,8 @@ def _load_from_sqlite(norm_ticker: str, db_path: str | None) -> pd.DataFrame | N
     try:
         conn = get_sqlite_conn(Path(db_path))
         row = conn.execute(
-            "SELECT data FROM kline_cache WHERE ticker = ? ORDER BY end DESC LIMIT 1",
+            "SELECT data FROM kline_cache WHERE ticker = ? "
+            "ORDER BY length(data) DESC, end DESC LIMIT 1",
             (norm_ticker,),
         ).fetchone()
         if not row or row[0] is None:
