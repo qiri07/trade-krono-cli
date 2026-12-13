@@ -14,6 +14,7 @@ import pandas as pd
 from loguru import logger
 
 from scripts._utils import CACHE_DB, get_sqlite_conn
+from scripts._utils.czsc_universe_signal_scan.constants import INIT_N
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 BARS_DIR = PROJECT_ROOT / "outputs/czsc_bars"
@@ -81,6 +82,12 @@ def main() -> int:
         if out.empty:
             skipped += 1
             continue
+
+        # 仅保留最近 INIT_N 根日线用于 czsc 信号计算，更早的历史对笔/均线/三买信号无影响，
+        # 可减少 parquet 体积和后续全市场扫描的读取开销。
+        keep = INIT_N + 50
+        if len(out) > keep:
+            out = out.tail(keep).reset_index(drop=True)
 
         out.to_parquet(out_path, index=False)
         converted += 1

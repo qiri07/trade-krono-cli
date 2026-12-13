@@ -173,9 +173,9 @@ def main(
 
     # 补拉来源：优先读计划 JSON，缺省回退到全库扫描
     if plan_path:
-        plan_failed, plan_need_today = load_sync_plan(plan_path)
+        plan_failed, plan_need_today, plan_is_up_to_date = load_sync_plan(plan_path)
     else:
-        plan_failed, plan_need_today = [], []
+        plan_failed, plan_need_today, plan_is_up_to_date = [], [], False
 
     # ETF 从本脚本剔除：ETF 统一由 scripts/etf_history_sync.py 拉取。
     # 港股由 akshare_hk 逐只拉取，单只较慢且常需重试，但用户明确要求补拉，
@@ -206,11 +206,16 @@ def main(
     if failed_tickers_cache:
         print(f"📍 检测到失败进度：{len(failed_tickers_cache)} 只股票曾拉取失败，将重试")
 
-    # ── 第二步：补齐失败股票的历史数据 ─────────────────────
-    print("=" * 60)
-    print("📌 第二步：补齐失败股票的历史数据")
-    print("=" * 60)
-    failed_tickers = plan_failed if plan_path else get_failed_tickers()
+    # 若补拉计划显示数据已是最新，无需补拉历史数据
+    if plan_is_up_to_date:
+        print("ℹ️  补拉计划显示数据已是最新（is_up_to_date=true），跳过历史数据补拉")
+        failed_tickers: list[str] = []
+    else:
+        # ── 第二步：补齐失败股票的历史数据 ─────────────────────
+        print("=" * 60)
+        print("📌 第二步：补齐失败股票的历史数据")
+        print("=" * 60)
+        failed_tickers = plan_failed if plan_path else get_failed_tickers()
     failed_before = len(failed_tickers)
     # ETF 不在本脚本拉取范围（由 etf_history_sync.py 统一拉取）；
     # 港股放行（用户要求补拉港股数据）；北交所保持剔除；--markets 再收窄市场范围。
@@ -223,14 +228,17 @@ def main(
     # 断点续传：跳过已在进度文件中标记完成的 ticker
     failed_tickers = [t for t in failed_tickers if t not in completed_tickers]
     # 将之前标记失败的 ticker 加入重试列表（去重），并同剔除 ETF，放行港股，剔除北交所
-    retry_failed = [
-        t
-        for t in failed_tickers_cache
-        if t not in completed_tickers
-        and t not in failed_tickers
-        and _is_eligible_ticker(t)
-        and _in_market_scope(t, scope)
-    ]
+    if plan_is_up_to_date:
+        retry_failed: list[str] = []
+    else:
+        retry_failed = [
+            t
+            for t in failed_tickers_cache
+            if t not in completed_tickers
+            and t not in failed_tickers
+            and _is_eligible_ticker(t)
+            and _in_market_scope(t, scope)
+        ]
     if retry_failed:
         failed_tickers.extend(retry_failed)
         print(f"ℹ️  加入 {len(retry_failed)} 只之前失败的股票进行重试")
@@ -289,25 +297,31 @@ def main(
     print("=" * 60)
 
     today = get_expected_date()
-    # 动态查询数据库：找出所有缺少今日数据的股票（ETF/北交所由专属脚本处理）
-    conn = get_sqlite_conn(CACHE_DB)
-    cur = conn.cursor()
-    cur.execute(
-        f"""
-        SELECT DISTINCT ticker FROM kline_cache
-        WHERE ticker NOT IN (
+    # 若补拉计划显示数据已是最新（如非交易日/周末），无需网络拉取今日增量
+    if plan_is_up_to_date:
+        print("ℹ️  补拉计划显示数据已是最新（is_up_to_date=true），跳过今日增量网络拉取")
+        need_today_from_db: list[str] = []
+        plan_need_today = []
+    else:
+        # 动态查询数据库：找出所有缺少今日数据的股票（ETF/北交所由专属脚本处理）
+        conn = get_sqlite_conn(CACHE_DB)
+        cur = conn.cursor()
+        cur.execute(
+            f"""
             SELECT DISTINCT ticker FROM kline_cache
-            WHERE end >= '{today}'
+            WHERE ticker NOT IN (
+                SELECT DISTINCT ticker FROM kline_cache
+                WHERE end >= '{today}'
+            )
+            ORDER BY ticker
+        """
         )
-        ORDER BY ticker
-    """
-    )
-    need_today_from_db = [
-        r[0]
-        for r in cur.fetchall()
-        if _is_eligible_ticker(r[0]) and _in_market_scope(r[0], scope)
-    ]
-    conn.close()
+        need_today_from_db = [
+            r[0]
+            for r in cur.fetchall()
+            if _is_eligible_ticker(r[0]) and _in_market_scope(r[0], scope)
+        ]
+        conn.close()
 
     # 合并计划中的 need_today 与数据库动态查询结果（取并集，避免计划缺失导致漏补）
     need_today_set = set(need_today_from_db)

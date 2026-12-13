@@ -332,22 +332,44 @@ def _import_tdx_and_convert(
             failed += raw_stats2["failed"]
             logger.info(f"TDX 全量补齐原始导入: {raw_stats2}")
 
-        # ── 转前复权（两阶段合并，overwrite 确保用本地 TDX 数据覆盖）──
-        all_imported = missing_today + missing_full
-        qfq_stats = convert_tdx_to_qfq(
+        # ── 转前复权：missing_today 和 missing_full 均用 skip，
+        # 已有 adjustflag='1' 数据则跳过，避免删除已有数据后重新全量拉取；
+        # 无 QFQ 数据时仍会从源获取全历史前复权并写入 ──
+        qfq_stats_today = convert_tdx_to_qfq(
             cache=cache,
             apply=True,
             market="a",
-            tickers=all_imported,
-            mode="overwrite",
+            tickers=missing_today,
+            mode="skip",
         )
-        logger.info(f"TDX 前复权转换: {qfq_stats}")
+        qfq_stats_full = convert_tdx_to_qfq(
+            cache=cache,
+            apply=True,
+            market="a",
+            tickers=missing_full,
+            mode="skip",
+        )
+
+        logger.info(
+            f"TDX 前复权转换：missing_today(skip) 导入 {qfq_stats_today['imported']} 只, "
+            f"跳过 {qfq_stats_today['skipped']} 只, 失败 {qfq_stats_today['failed']} 只; "
+            f"missing_full(skip) 导入 {qfq_stats_full['imported']} 只, "
+            f"跳过 {qfq_stats_full['skipped']} 只, 失败 {qfq_stats_full['failed']} 只"
+        )
+
+        qfq_stats = {
+            "imported": qfq_stats_today["imported"] + qfq_stats_full["imported"],
+            "skipped": qfq_stats_today["skipped"] + qfq_stats_full["skipped"],
+            "failed": qfq_stats_today["failed"] + qfq_stats_full["failed"],
+        }
 
         return {
             "imported": imported,
             "converted": qfq_stats["imported"],
             "skipped": len(a_files) - imported,
-            "failed": failed + qfq_stats["failed"],
+            # QFQ 转写失败（外部网络问题）不导致整个步骤失败，仅单独记录
+            "failed": failed,
+            "qfq_failed": qfq_stats["failed"],
         }
     finally:
         cache.close()

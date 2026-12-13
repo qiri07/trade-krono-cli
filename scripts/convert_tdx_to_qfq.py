@@ -33,6 +33,19 @@ if TYPE_CHECKING:
 _MODES: frozenset[Literal["skip", "overwrite"]] = frozenset({"skip", "overwrite"})
 
 
+def _is_a_stock(ticker: str) -> bool:
+    """判断是否 A 股（沪深主板/创业板/科创板）。
+
+    排除 bj 北交所、ETF、基金、债券、港股等非 A 股。
+    """
+    market, _, code = ticker.partition(".")
+    if market == "sh":
+        return code.startswith("6")  # 600/601/603/605/688/689
+    if market == "sz":
+        return code.startswith("0") or (code.startswith("3") and not code.startswith("399"))
+    return False  # bj 及其他市场不导入
+
+
 def _list_raw_tickers(cache: Cache, market: str) -> list[str]:
     """查询缓存中 adjustflag='0' 的所有 ticker。"""
     rows = cache._query_all(
@@ -109,6 +122,8 @@ def convert_tdx_to_qfq(
     all_raw = _list_raw_tickers(cache, market)
     ticker_filter = set(tickers) if tickers else None
     todo = [t for t in all_raw if t in ticker_filter] if ticker_filter is not None else all_raw
+    # 只处理 A 股，排除 bj 北交所、ETF、基金、债券、港股等非 A 股
+    todo = [t for t in todo if _is_a_stock(t)]
     processed: set[str] = set()
 
     for ticker in todo:

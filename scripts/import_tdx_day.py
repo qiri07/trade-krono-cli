@@ -177,6 +177,22 @@ def import_tdx_day(
                         stats["imported"] += 1
                         continue
 
+                    # ── 增量导入：仅写入缓存中缺失的日期范围 ──
+                    # 查询 adjustflag='0' 的最新 end 日期，避免对已有历史数据重复计算
+                    cached_end_row = cache._query_one(
+                        "SELECT MAX(end) FROM kline_cache WHERE ticker=? AND freq='d' AND adjustflag='0'",
+                        (ticker,),
+                    )
+                    cached_end = cached_end_row[0] if cached_end_row and cached_end_row[0] else None
+
+                    if cached_end:
+                        new_df = df[df["timestamps"] > pd.Timestamp(cached_end)]
+                        if new_df.empty:
+                            stats["skipped"] += 1
+                            logger.debug(f"{ticker}: 缓存已至 {cached_end}，无新数据，跳过")
+                            continue
+                        df = new_df
+
                     start = df["timestamps"].min().strftime("%Y-%m-%d")
                     end = df["timestamps"].max().strftime("%Y-%m-%d")
                     # adjustflag='0' 标记为原始不复权价格，TTL=0 表示永久缓存
