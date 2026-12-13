@@ -1,6 +1,10 @@
 """six_dim 选股 — 估值维度。
 
 负责获取五年 PE/PB 分位，并执行估值维度的门槛 + 打分。
+
+优先从 financial_cache 读取已持久化的 pe_percentile_5y / pb_percentile_5y
+（由 unified_data_pull 盘后模式写入），缓存缺失时回退到
+akshare.stock_zh_valuation_baidu 现场计算。
 """
 
 from __future__ import annotations
@@ -8,25 +12,61 @@ from __future__ import annotations
 import pandas as pd
 from loguru import logger
 
+from scripts._utils import expected_trading_day
 from scripts.six_dim.constants import MAX_PB, MAX_PE, MAX_PE_PCT, MAX_PEG
+from trade_krono_cli.cache import get_cache  # noqa: E402
 
 
-def fetch_valuation_history(
-    codes: list[str], date_str: str | None = None
+def _ticker_with_prefix(code: str) -> str:
+    """将 6 位裸代码转为带交易所前缀的 ticker（sh./sz.）。"""
+    if code.startswith("6"):
+        return f"sh.{code}"
+    return f"sz.{code}"
+
+
+def _read_valuation_from_cache(
+    codes: list[str], date_str: str
 ) -> dict[str, dict[str, float]]:
-    """获取五年 PE/PB 分位。
-
-    通过 akshare.stock_zh_valuation_baidu 获取每只股票近五年估值序列，
-    计算 PE/PB 五年分位（百分位排名，0~100）。
+    """从 financial_cache 读取 pe_percentile_5y / pb_percentile_5y。
 
     Args:
-        codes: 股票代码列表（6 位裸代码）。
-        date_str: 分析日期（保留签名兼容性，实际不使用）。
+        codes: 6 位裸代码列表。
+        date_str: 缓存日期（YYYY-MM-DD）。
 
     Returns:
-        代码 → 估值字典的映射，包含 ``pe_pct`` / ``pb_pct`` 字段。
+        {code: {"pe_pct": float, "pb_pct": float}}，仅包含缓存命中且两字段
+        均非空的股票。
     """
-    import akshare as ak
+    cache = get_cache()
+    result: dict[str, dict[str, float]] = {}
+    for code in codes:
+        ticker = _ticker_with_prefix(code)
+        data = cache.get_financial(ticker, date_str)
+        if not data:
+            continue
+        pe_pct = data.get("pe_percentile_5y")
+        pb_pct = data.get("pb_percentile_5y")
+        if pe_pct is None or pb_pct is None:
+            continue
+        try:
+            result[code] = {
+                "pe_pct": float(pe_pct),
+                "pb_pct": float(pb_pct),
+            }
+        except (TypeError, ValueError):
+            continue
+    return result
+
+
+def _fetch_valuation_history_baidu(
+    codes: list[str],
+) -> dict[str, dict[str, float]]:
+    """通过 akshare.stock_zh_valuation_baidu 获取每只股票近五年估值序列，
+    计算 PE/PB 五年分位（百分位排名，0~100）。
+
+    作为 financial_cache 的回退数据源。
+    """
+    import akshare as ak  # noqa: PLC0415
 
     result: dict[str, dict[str, float]] = {}
     for code in codes:
@@ -34,7 +74,6 @@ def fetch_valuation_history(
             df = ak.stock_zh_valuation_baidu(code=code)
             if df is None or df.empty:
                 continue
-            # 百度估值接口返回中文列名，常见为 "日期"、"PE"、"PB" 等
             pe_col: str | None = None
             pb_col: str | None = None
             for col in df.columns:
@@ -49,10 +88,8 @@ def fetch_valuation_history(
             pb_series = pd.to_numeric(df[pb_col], errors="coerce").dropna()
             if pe_series.empty or pb_series.empty:
                 continue
-            # 最新值取序列末点（按接口返回顺序，通常最近在后）
             pe_latest = float(pe_series.iloc[-1])
             pb_latest = float(pb_series.iloc[-1])
-            # 五年分位：当前值在历史序列中的百分位排名（0~100）
             pe_pct = float((pe_series <= pe_latest).mean() * 100)
             pb_pct = float((pb_series <= pb_latest).mean() * 100)
             result[code] = {
@@ -63,8 +100,44 @@ def fetch_valuation_history(
         except Exception as exc:  # noqa: BLE001 - akshare 网络异常不可控
             logger.warning(f"估值 {code} 获取失败：{exc}")
             continue
-    logger.info(f"估值分位获取完成：{len(result)}/{len(codes)} 只")
     return result
+
+
+def fetch_valuation_history(
+    codes: list[str], date_str: str | None = None
+) -> dict[str, dict[str, float]]:
+    """获取五年 PE/PB 分位。
+
+    优先从 financial_cache 读取（由 unified_data_pull 盘后模式持久化），
+    缓存缺失时回退到 akshare.stock_zh_valuation_baidu 现场计算。
+
+    Args:
+        codes: 股票代码列表（6 位裸代码）。
+        date_str: 分析日期（YYYY-MM-DD），缺省使用最近交易日。
+
+    Returns:
+        代码 → 估值字典的映射，包含 ``pe_pct`` / ``pb_pct`` 字段。
+    """
+    if not codes:
+        return {}
+
+    if date_str is None:
+        date_str = expected_trading_day()
+
+    # 优先从缓存读取
+    cached = _read_valuation_from_cache(codes, date_str)
+    missing = [c for c in codes if c not in cached]
+
+    if missing:
+        logger.info(
+            f"估值分位：缓存命中 {len(cached)}/{len(codes)} 只，"
+            f"需回退 baidu {len(missing)} 只"
+        )
+        baidu_result = _fetch_valuation_history_baidu(missing)
+        cached.update(baidu_result)
+
+    logger.info(f"估值分位获取完成：{len(cached)}/{len(codes)} 只")
+    return cached
 
 
 def score_valuation(
@@ -111,3 +184,8 @@ def score_valuation(
     if peg is not None:
         detail += f" PEG={peg:.2f}"
     return True, round(score, 1), detail
+
+__all__ = [
+    "fetch_valuation_history",
+    "score_valuation",
+]

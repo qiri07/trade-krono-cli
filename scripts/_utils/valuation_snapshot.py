@@ -28,6 +28,7 @@ from loguru import logger
 
 from scripts._utils.constants import PE_MAX_TECH
 from scripts._utils.ticker import strip_ticker_prefix, ticker_to_thscode
+from trade_krono_cli.cache import get_cache  # noqa: E402
 
 # ── 路径常量 ────────────────────────────────────────────────────────────────
 _CACHE_DIR = Path("outputs/cache")
@@ -198,6 +199,17 @@ def fetch_pe_snapshot(
             merged = dict(cached)
             merged.update(fresh)
             _save_cache(merged)
+        # 将 PE_TTM 写入 financial_cache，供统一数据层复用
+        from scripts._utils import expected_trading_day  # noqa: PLC0415
+
+        date_str = expected_trading_day()
+        cache = get_cache()
+        for code, val in fresh.items():
+            ticker = f"sh.{code}" if int(code) >= 600000 else f"sz.{code}"
+            try:
+                cache.set_financial(ticker, date_str, {"pe_ttm": val.get("pe")})
+            except Exception as exc:  # noqa: BLE001
+                logger.debug(f"{ticker} PE 写入 financial_cache 失败: {exc}")
         logger.info(f"  PE API 返回 {len(fresh)}/{len(missing)} 只有效数据")
 
     return result

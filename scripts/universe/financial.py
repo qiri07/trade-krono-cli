@@ -116,6 +116,8 @@ def _fetch_yjbb_batch() -> dict[str, dict[str, Any]]:
                     "eps": _safe_float(row.get("每股收益")),
                     "bps": _safe_float(row.get("每股净资产")),
                     "industry": str(row.get("所处行业", "")).strip() or None,
+                    # 报告期戳：财报段跨日复用缓存的校验依据
+                    "report_period": str(row.get("报告期", "")).strip() or None,
                 }
 
         _yjbb_cache = result
@@ -133,6 +135,82 @@ _VALUATION_FIELDS: tuple[str, ...] = (
     "pe_percentile_5y",
     "pb_percentile_5y",
 )
+
+# 股东户数字段：stock_zh_a_gdhs 返回，与股价无关，盘中/盘后均可拉取
+_HOLDER_FIELDS: tuple[str, ...] = (
+    "holders_count",
+    "holders_change_pct",
+    "holders_avg_value",
+)
+
+# 财报段 core 缓存字段（报告期戳一致时跨日复用，省每日重拉）
+_CORE_FINANCIAL_FIELDS: tuple[str, ...] = (
+    "debt_to_asset",
+    "roe_median_5y_10y",
+    "net_profit_3y_all_positive",
+    "operating_cashflow_3y_sum_positive",
+    "dividend_3y_consecutive",
+)
+
+# ── 全市场股东户数批量（stock_zh_a_gdhs）────────────────────────────────────
+# 进程级缓存：一次请求拿全市场最近季度股东户数，替代逐只调用。
+_holder_cache: dict[str, dict[str, Any]] | None = None
+_holder_lock = threading.Lock()
+
+
+def _fetch_holder_batch() -> dict[str, dict[str, Any]]:
+    """调用 stock_zh_a_gdhs 获取全市场股东户数（进程内单次）。
+
+    Returns:
+        {6 位裸代码: {holders_count, holders_change_pct, holders_avg_value}}；
+        接口失败/无数据时返回空 dict。
+    """
+    global _holder_cache
+    if _holder_cache is not None:
+        return _holder_cache
+    with _holder_lock:
+        if _holder_cache is not None:  # 双检锁
+            return _holder_cache
+
+        result: dict[str, dict[str, Any]] = {}
+        try:
+            import akshare as ak  # noqa: PLC0415
+
+            df = ak.stock_zh_a_gdhs()
+            if df is None or df.empty:
+                _holder_cache = result
+                return result
+            for _, row in df.iterrows():
+                code = str(row.get("代码", "")).strip()
+                if not code:
+                    continue
+                code = code.zfill(6)
+                curr = _safe_float(row.get("股东户数-本次"))
+                change_pct = _safe_float(row.get("股东户数-增减比例"))
+                avg_value = _safe_float(row.get("户均持股市值"))
+                if curr is None:
+                    continue
+                result[code] = {
+                    "holders_count": curr,
+                    "holders_change_pct": change_pct,
+                    "holders_avg_value": avg_value,
+                }
+            logger.info(f"✅ 全市场股东户数: {len(result)} 只")
+        except Exception as exc:  # noqa: BLE001
+            logger.debug(f"stock_zh_a_gdhs 批量股东户数不可用: {exc}")
+        _holder_cache = result
+        return result
+
+
+def _fetch_holders(ticker: str, bare: str, data: dict[str, Any]) -> None:
+    """从全市场股东户数批量结果中提取单只股票的户数字段，就地写入 data。"""
+    batch = _fetch_holder_batch()
+    holder = batch.get(bare)
+    if holder:
+        for k in _HOLDER_FIELDS:
+            v = holder.get(k)
+            if v is not None:
+                data[k] = v
 
 
 def _fetch_valuation(ticker: str, bare: str, data: dict[str, Any]) -> None:
@@ -178,13 +256,15 @@ def _fetch_one_financial(
     分母为收盘价，盘中调用会拿到 stale 值。
 
     缓存策略：
-    - 命中且估值字段完整 → 直接返回；
-    - 命中但缺估值字段（盘中预热只写了财报段）→ 仅补估值段后写回；
-    - 未命中 → 两段全抓。
+    - 日缓存命中且估值字段完整 → 直接返回；
+    - 日缓存命中但缺估值字段（盘中预热只写了财报段）→ 仅补估值段后写回；
+    - core 缓存（财报段跨日复用）命中且报告期戳一致 → 财报段直接复用，
+      跳过多期财务/分红抓取，仅补估值段；
+    - 均未命中 → 两段全抓，财报段写回 core 缓存（携带报告期戳）。
 
     Args:
         force: True 时跳过缓存命中早退，强制重新抓取并覆盖写回
-            （用于补齐旧条目缺失的多期字段）。
+            （用于补齐旧条目缺失的多期字段；同时绕过 core 缓存）。
         include_valuation: False 时跳过估值段（盘中预热用）。
 
     Returns:
@@ -225,6 +305,25 @@ def _fetch_one_financial(
         if yjbb.get("industry"):
             data["industry"] = yjbb["industry"]
 
+    # ── 财报段跨日复用：core 缓存命中且报告期一致 → 跳过多期抓取 ──────
+    core: dict[str, Any] | None = None
+    if not force:
+        core = cache.get_financial_core(ticker)
+    core_hit = False
+    if core is not None and yjbb is not None:
+        current_period = yjbb.get("report_period")
+        core_period = core.get("report_period")
+        core_hit = bool(
+            current_period
+            and core_period == current_period
+            and all(core.get(k) is not None for k in _CORE_FINANCIAL_FIELDS)
+        )
+        if core_hit:
+            for k in _CORE_FINANCIAL_FIELDS:
+                data[k] = core[k]  # type: ignore[index]
+            if core.get("industry") and not data.get("industry"):
+                data["industry"] = core["industry"]  # type: ignore[index]
+
     try:
         # 财务分析指标（多期）：ROE 中位数、扣非净利、经营现金流累计
         # 批量接口（stock_yjbb_em）提供单期 ROE/现金流/行业；中位数/扣非/3 年
@@ -232,8 +331,9 @@ def _fetch_one_financial(
         # operating_cashflow_3y_sum_positive（缺失即不通过），必须保留逐只调用；
         # cycle 阵营只用单期近似 + ROE 中位数否决（缺失则否决不触发，与
         # 行业数据缺失时 camp=None 不细筛的既有语义一致），可安全跳过。
+        # core 缓存命中（报告期一致）时整段跳过——跨日复用省掉逐只调用。
         yjbb_camp = _classify_industry_camp(data.get("industry")) if yjbb else None
-        if yjbb is None or yjbb_camp == "stable":
+        if not core_hit and (yjbb is None or yjbb_camp == "stable"):
             try:
                 df_fin = ak.stock_financial_analysis_indicator(symbol=bare)
                 if df_fin is not None and not df_fin.empty:
@@ -263,18 +363,44 @@ def _fetch_one_financial(
                 and yjbb["operating_cashflow"] > 0
             )
 
-        # 分红历史：是否连续 3 年分红
-        try:
-            df_div = ak.stock_history_dividend_detail(symbol=bare)
-            if df_div is not None and not df_div.empty:
-                data["dividend_3y_consecutive"] = _consecutive_dividend_years(
-                    df_div, n=3
-                )
-        except Exception as exc:  # noqa: BLE001
-            logger.debug(f"{ticker} 分红历史获取失败: {exc}")
+        # 分红历史：是否连续 3 年分红（core 命中时随 core 缓存已复用）
+        if not core_hit:
+            try:
+                df_div = ak.stock_history_dividend_detail(symbol=bare)
+                if df_div is not None and not df_div.empty:
+                    data["dividend_3y_consecutive"] = _consecutive_dividend_years(
+                        df_div, n=3
+                    )
+            except Exception as exc:  # noqa: BLE001
+                logger.debug(f"{ticker} 分红历史获取失败: {exc}")
 
     except Exception as exc:  # noqa: BLE001
         logger.debug(f"{ticker} 财务指标获取异常: {exc}")
+
+    # ── core 缓存写回：财报段抓取成功且带报告期戳时写入（跨日复用）──
+    # force 模式（refresh_incomplete 补齐）同样写回，保证 core 与日缓存
+    # 一致，避免次日 core 命中时又用回旧值。
+    if (
+        not core_hit
+        and yjbb
+        and yjbb.get("report_period")
+        and any(data.get(k) is not None for k in _CORE_FINANCIAL_FIELDS)
+    ):
+        core_data: dict[str, Any] = {
+            k: data[k]  # type: ignore[index]
+            for k in _CORE_FINANCIAL_FIELDS
+            if data.get(k) is not None
+        }
+        core_data["report_period"] = yjbb["report_period"]
+        if data.get("industry"):
+            core_data["industry"] = data["industry"]
+        try:
+            cache.set_financial_core(ticker, core_data)
+        except Exception as exc:  # noqa: BLE001
+            logger.debug(f"{ticker} 财报段缓存写入失败: {exc}")
+
+    # ── 股东户数段（与股价无关，盘中/盘后均可）────────────────────────────
+    _fetch_holders(ticker, bare, data)
 
     # ── 估值段（仅收盘后）：PE/PB/PCF/PS + 近5年分位 ────────────────────
     if include_valuation:
