@@ -267,7 +267,8 @@ def run_lite(
         )
 
     # skip_pe 模式：本地 metadata 过期（条目极少/PE 全空）时，
-    # 技术面达标的股票 pe_ttm 为 None，需从 Fuyao API 补充后再做 PE 界内过滤
+    # 技术面达标的股票 pe_ttm 为 None，需从 Fuyao API 补充后再做 PE 界内过滤。
+    # PE 缺失的股票不因数据不可得被整体剔除（skip_pe 的本意）。
     if skip_pe:
         missing_pe = sum(1 for s in results if s.get("pe_ttm") is None)
         if missing_pe:
@@ -280,12 +281,14 @@ def run_lite(
             s
             for s in results
             if s.get("is_etf")
+            or s.get("is_hk")
+            or s.get("pe_ttm") is None
             or (s.get("pe_ttm") is not None and PE_MIN < s["pe_ttm"] < PE_MAX)
         ]
         if len(results) < before:
             logger.info(
                 f"  PE 界内过滤(0,{PE_MAX}): 剔除 {before - len(results)} 只"
-                f"（PE 缺失或越界），剩余 {len(results)} 只（含 ETF 纯技术面）"
+                f"（PE 越界），剩余 {len(results)} 只（含 ETF/纯技术面）"
             )
 
     results.sort(key=lambda x: (x.get("is_etf") or x.get("pe_ttm") is None, x.get("pe_ttm") or 0))
@@ -346,14 +349,8 @@ def run_full(
     # ── PE/名称/行业 回退：本地 metadata 过期时从 Fuyao API 批量补充 ─────
     if results:
         _fill_pe_and_industry(results)
-        before_pe = len(results)
-        # 港股无基本面指标，PE 缺失不剔除（保留纯技术面参与）
-        results = [s for s in results if s.get("is_hk") or s.get("pe_ttm") is not None]
-        if len(results) < before_pe:
-            logger.info(
-                f"  PE 仍缺失剔除: {before_pe - len(results)} 只"
-                f"（API 补充后剩余 {len(results)} 只）"
-            )
+        # PE 缺失的股票不因数据不可得被整体剔除（run_lite skip_pe 已保留）；
+        # Phase 2 的 ROE/净利润过滤会再做基本面判定。
 
     # ── Phase 2: ROE + 净利润 过滤 ──────────────────────────────────────
     logger.info("\nPhase 2: ROE + 净利润 过滤...")
