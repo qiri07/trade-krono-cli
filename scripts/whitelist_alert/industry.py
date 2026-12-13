@@ -3,6 +3,8 @@ from __future__ import annotations
 import json
 import threading
 
+from loguru import logger
+
 from scripts._utils import get_cache_db_path, get_sqlite_conn
 from trade_krono_cli.bs_session import query_stock_industry
 
@@ -14,6 +16,7 @@ from .constants import (
 
 _industry_cache: dict[str, str | None] = {}
 _industry_lock = threading.Lock()
+_bs_industry_unavailable: bool = False
 
 
 def _write_industry_to_cache(ticker: str, industry_code: str) -> None:
@@ -52,15 +55,28 @@ def _get_industry_code(ticker: str) -> str | None:
 
     带进程级缓存，避免同一轮流程中重复网络查询。
     带线程锁，避免多线程并发时重复调用 baostock 或写入竞态。
+    baostock 不可用时（如登录黑名单）返回 None，由兜底规则继续识别金融股。
     返回如 "J66"、"J67"、"J68"、"J69" 等，缺失返回 None。
     """
+    global _bs_industry_unavailable
     with _industry_lock:
         if ticker in _industry_cache:
             return _industry_cache[ticker]
+        if _bs_industry_unavailable:
+            return None
 
     # 缓存缺失，调 baostock（复用 bs_session 的登录与限速管理）。
-    # 网络 IO 不持锁，避免阻塞其他线程。
-    code = query_stock_industry(ticker)
+    # baostock 可能不可用（如登录黑名单、网络中断），此时返回 None，
+    # 由 _is_financial_by_fallback 的兜底规则（已知代码 + 名称关键词）
+    # 继续识别金融股，避免整个步骤因单一数据源不可用而崩溃。
+    try:
+        code = query_stock_industry(ticker)
+    except Exception:  # noqa: BLE001
+        logger.debug(f"{ticker} 行业查询异常，已跳过，将使用兜底规则")
+        with _industry_lock:
+            _bs_industry_unavailable = True
+            _industry_cache[ticker] = None
+        return None
 
     with _industry_lock:
         # 双重检查：另一线程可能在此期间已写入缓存
