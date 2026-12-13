@@ -16,7 +16,9 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 # Whitelist of allowed cache table names
-CACHE_TABLES: frozenset[str] = frozenset({"kline_cache", "ta_cache", "kronos_cache", "financial_cache"})
+CACHE_TABLES: frozenset[str] = frozenset(
+    {"kline_cache", "ta_cache", "kronos_cache", "financial_cache", "financial_core"}
+)
 
 # K 线 TTL 常量
 KLINE_HISTORICAL_TTL = 0.0  # 永久（所有历史数据只追加不失效）
@@ -137,6 +139,15 @@ class Cache:
                     data     BLOB NOT NULL,
                     created  REAL NOT NULL,
                     PRIMARY KEY (ticker, date)
+                );
+
+                -- 财报段跨日复用缓存：按 ticker 单键 + report_period 日期戳
+                -- 校验（报告期未变直接命中，省掉每日盘中预热重拉财报段）
+                CREATE TABLE IF NOT EXISTS financial_core (
+                    ticker        TEXT NOT NULL PRIMARY KEY,
+                    ttl           REAL NOT NULL,
+                    data          BLOB NOT NULL,
+                    created       REAL NOT NULL
                 );
 
                 -- 性能索引：加速按 ticker 的查询
@@ -353,6 +364,18 @@ class Cache:
         from trade_krono_cli.cache.financial import FinancialCache
 
         FinancialCache(self).set_financial(ticker, date_str, data, ttl)
+
+    def get_financial_core(self, ticker: str) -> dict | None:
+        """获取财报段跨日复用缓存（按 ticker 单键 + report_period 校验）。"""
+        from trade_krono_cli.cache.financial import FinancialCoreCache
+
+        return FinancialCoreCache(self).get_core(ticker)
+
+    def set_financial_core(self, ticker: str, data: dict, ttl: float = 90 * 86400) -> None:
+        """写入财报段缓存（报告期变更时覆盖）。"""
+        from trade_krono_cli.cache.financial import FinancialCoreCache
+
+        FinancialCoreCache(self).set_core(ticker, data, ttl)
 
     def clear_all(self) -> int:
         """清除所有缓存数据，返回清除的记录总数。"""

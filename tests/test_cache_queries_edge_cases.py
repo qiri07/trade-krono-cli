@@ -109,6 +109,7 @@ class TestCacheQueriesStatsEdgeCases:
             "cache_ta_cache",
             "cache_kronos_cache",
             "cache_financial_cache",
+            "cache_financial_core",
         }
 
 
