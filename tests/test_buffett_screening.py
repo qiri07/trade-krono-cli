@@ -168,18 +168,37 @@ class TestScreenOne:
         assert m.gate_fail.startswith("③")
 
     def test_gate3_debt_ok(self) -> None:
-        fin = _make_fin(roe=20.0, roe_excl=18.0, debt=49.9, gross_margin=50.0)
+        """负债率 49.9% 通过③；无利润表时 CAGR 只标记待核查，CFO 缺失则在④止步。"""
         val = _make_val(pe=10.0, pb=2.0)
+        fin = _make_fin(roe=20.0, roe_excl=18.0, debt=49.9, gross_margin=50.0)
+        # CFO 为 None → 闸门④止步
         m = screen_one("600519.SH", "贵州茅台", val, fin, None, [], None)
-        # 继续到闸门⑤（CAGR），因无利润表数据，会失败在⑤
-        assert m.gate_fail.startswith("⑤")
+        assert m.gate_fail.startswith("④")
+        # CFO 正常：CAGR 数据不足不再导致失败，gate_fail 为空
+        m2 = screen_one("600519.SH", "贵州茅台", val, fin, None, [], 10.0)
+        assert m2.gate_fail == ""
+        assert "CAGR数据不足" in m2.data_notes
 
     def test_gate5_no_income_data(self) -> None:
-        """无利润表数据 → CAGR=None → 失败。"""
+        """无利润表数据 → CAGR=None：不再在闸门⑤直接失败，转而标记待核查。"""
         val = _make_val(pe=10.0, pb=2.0)
         fin = _make_fin(roe=20.0, roe_excl=18.0, debt=30.0)
         m = screen_one("600519.SH", "贵州茅台", val, fin, None, [], None)
-        assert m.gate_fail.startswith("⑤")
+        # CAGR 数据不足不再导致⑤失败（CFO 为 None 时仍在④止步）
+        assert not m.gate_fail.startswith("⑤")
+        assert "CAGR数据不足" in m.data_notes
+
+    def test_gate5_insufficient_income_passes_when_cfo_ok(self) -> None:
+        """仅 1 年利润、无法算 CAGR，但其余闸门通过 → gate_fail 为空、标记待核查。"""
+        val = _make_val(pe=10.0, pb=2.0)
+        fin = _make_fin(roe=20.0, roe_excl=18.0, debt=30.0)
+        items = [
+            {"fiscal_year": 2024, "parent_holder_net_profit": 120.0},
+        ]
+        m = screen_one("600519.SH", "贵州茅台", val, fin, None, items, 10.0)
+        assert m.gate_fail == ""
+        assert m.cfo_ok is True
+        assert "CAGR数据不足" in m.data_notes
 
     def test_gate5_negative_cagr(self) -> None:
         """利润下降 → CAGR<0 → 失败。"""
@@ -253,11 +272,26 @@ class TestScreenOne:
         assert m.cagr_3y > 0
 
     def test_gate2_gross_margin_too_low(self) -> None:
-        """毛利率 < 40% 且非周期股 → 失败。"""
+        """毛利率 < 30% 且非周期股 → 失败。"""
         val = _make_val(pe=10.0, pb=2.0)
-        fin = _make_fin(roe=20.0, roe_excl=18.0, debt=30.0, gross_margin=30.0)
+        fin = _make_fin(roe=20.0, roe_excl=18.0, debt=30.0, gross_margin=25.0)
         m = screen_one("600519.SH", "普通制造", val, fin, None, [], None)
         assert m.gate_fail.startswith("②毛利率")
+
+    def test_gate2_gross_margin_30_to_40_passes(self) -> None:
+        """30% ≤ 毛利率 < 40% 且非周期股 → 通过毛利率检查。"""
+        val = _make_val(pe=10.0, pb=2.0)
+        fin = _make_fin(roe=20.0, roe_excl=18.0, debt=30.0, gross_margin=35.0)
+        m = screen_one("600519.SH", "普通制造", val, fin, None, [], None)
+        assert not m.gate_fail.startswith("②毛利率")
+
+    def test_gate2_financial_roe_exempt(self) -> None:
+        """金融股 ROE/扣非ROE 低于门槛时仍通过②（豁免），继续后续闸门。"""
+        val = _make_val(pe=10.0, pb=2.0)
+        fin = _make_fin(roe=8.0, roe_excl=6.0, debt=80.0, gross_margin=None)
+        m = screen_one("600000.SH", "浦发银行", val, fin, None, [], None)
+        assert not m.gate_fail.startswith("②")
+        assert "金融股，豁免ROE/扣非ROE门槛" in m.data_notes
 
     def test_gate2_gross_margin_exempt_cyclic(self) -> None:
         """周期股豁免毛利率门槛。"""
@@ -445,7 +479,7 @@ class TestStockMetrics:
 class TestFetchFunctions:
     @patch("tests.buffett_screening._api_get")
     def test_fetch_roe_history_hits_cache(self, mock_api) -> None:
-        cache = {"roe_hist_600519": [{"year": 2024, "roe": 20.0}]}
+        cache = {"financials": {"roe_hist_600519": [{"year": 2024, "roe": 20.0}]}}
         history, new_entry = fetch_roe_history("600519", None, cache)
         assert history == [{"year": 2024, "roe": 20.0}]
         assert new_entry is None
@@ -453,7 +487,7 @@ class TestFetchFunctions:
 
     @patch("tests.buffett_screening._api_get")
     def test_fetch_cfo_ratio_hits_cache(self, mock_api) -> None:
-        cache = {"cfo_ratio_600519": [{"year": 2024, "ratio": 0.9}]}
+        cache = {"cfo": {"cfo_ratio_600519": [{"year": 2024, "ratio": 0.9}]}}
         history, new_entry = fetch_cfo_ratio_history("600519", None, cache)
         assert history == [{"year": 2024, "ratio": 0.9}]
         assert new_entry is None
@@ -473,9 +507,11 @@ class TestFetchFunctions:
     def test_batch_valuations_cache_hit(self, mock_api) -> None:
         # cache key 使用 sorted batch 的 thscode
         cache = {
-            "val_batch_000858.SZ,600519.SH": {
-                "600519.SH": {"pe_ttm": 15.0},
-                "000858.SZ": {"pe_ttm": 12.0},
+            "valuations": {
+                "val_batch_000858.SZ,600519.SH": {
+                    "600519.SH": {"pe_ttm": 15.0},
+                    "000858.SZ": {"pe_ttm": 12.0},
+                }
             }
         }
         result, new_entries = batch_valuations(["600519.SH", "000858.SZ"], None, cache)

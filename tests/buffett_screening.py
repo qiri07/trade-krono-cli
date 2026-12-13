@@ -165,7 +165,7 @@ def fetch_pe_percentile(
     """
     ticker = thscode.replace(".SH", "").replace(".SZ", "").replace(".BJ", "")
     cache_key = f"pe_pct_{ticker}"
-    cached = cache[cache_key] if cache and cache_key in cache else None
+    cached = cache.get("valuations", {}).get(cache_key) if cache else None
     if cached is not None:
         return cached, None
 
@@ -330,7 +330,7 @@ def _fetch_one_val_batch(
     batch_key = "val_batch_" + ",".join(sorted(batch))
 
     # 先查缓存
-    cached = cache.get(batch_key) if cache else None
+    cached = cache.get("valuations", {}).get(batch_key) if cache else None
     if cached is not None:
         return cached, {}
 
@@ -375,7 +375,7 @@ def batch_valuations(
     for i in range(0, total, 50):
         batch = thscodes[i : i + 50]
         batch_key = "val_batch_" + ",".join(sorted(batch))
-        cached = cache.get(batch_key) if cache else None
+        cached = cache.get("valuations", {}).get(batch_key) if cache else None
         if cached is not None:
             result.update(cached)
         else:
@@ -413,7 +413,7 @@ def _fetch_financials(
 ) -> tuple[dict[str, float | None], dict | None]:
     """获取单只股票单期财务指标（带缓存，返回 (结果, 新缓存条目)）。"""
     cache_key = f"fin_{thscode}_{report}"
-    cached = cache.get(cache_key) if cache else None
+    cached = cache.get("financials", {}).get(cache_key) if cache else None
     if cached is not None:
         return cached, None
 
@@ -447,10 +447,15 @@ def _fetch_financials(
 
 
 def _fetch_income(thscode: str, conn, cache: dict | None = None) -> tuple[list[dict], dict | None]:
-    """获取最近4年年报净利润（带缓存，返回 (结果, 新缓存条目)）。"""
+    """获取最近4年年报净利润（带缓存，返回 (结果, 新缓存条目)）。
+
+    缓存值存储为裸 list[dict]（向下兼容旧格式 {"items": [...]}）。
+    """
     cache_key = f"income_{thscode}"
-    cached = cache.get(cache_key) if cache else None
+    cached = cache.get("income", {}).get(cache_key) if cache else None
     if cached is not None:
+        if isinstance(cached, dict):
+            cached = cached.get("items", [])
         return cached, None
 
     data = _api_get(
@@ -462,15 +467,20 @@ def _fetch_income(thscode: str, conn, cache: dict | None = None) -> tuple[list[d
     new_entry: dict | None = None
     if data and data.get("code") == 0:
         items = data.get("data", {}).get("item", [])
-        new_entry = {cache_key: {"items": items}}
+        new_entry = {cache_key: items}
     return items, new_entry
 
 
 def _fetch_cfo(thscode: str, conn, cache: dict | None = None) -> tuple[float | None, dict | None]:
-    """获取最新一期经营现金流净额（带缓存，返回 (结果, 新缓存条目)）。"""
+    """获取最新一期经营现金流净额（带缓存，返回 (结果, 新缓存条目)）。
+
+    缓存值存储为裸 float（向下兼容旧格式 {"cfo": value}）。
+    """
     cache_key = f"cfo_{thscode}"
-    cached = cache.get(cache_key) if cache else None
+    cached = cache.get("cfo", {}).get(cache_key) if cache else None
     if cached is not None:
+        if isinstance(cached, dict):
+            cached = cached.get("cfo")
         return cached, None
 
     data = _api_get(
@@ -484,7 +494,7 @@ def _fetch_cfo(thscode: str, conn, cache: dict | None = None) -> tuple[float | N
         items = data.get("data", {}).get("item", [])
         if items:
             cfo = _safe_float(items[0].get("act_cash_flow_net"))
-        new_entry = {cache_key: {"cfo": cfo}}
+        new_entry = {cache_key: cfo}
     return cfo, new_entry
 
 
@@ -493,7 +503,7 @@ def fetch_cfo_history(
 ) -> tuple[list[dict], dict | None]:
     """拉取近5年经营现金流净额（验证连续为正）。"""
     cache_key = f"cfo_hist_{thscode}"
-    cached = cache.get(cache_key) if cache else None
+    cached = cache.get("cfo", {}).get(cache_key) if cache else None
     if cached is not None:
         return cached, None
 
@@ -526,7 +536,7 @@ def fetch_roe_history(
 ) -> tuple[list[dict], dict | None]:
     """拉取近10年ROE序列（验证持续盈利能力）。"""
     cache_key = f"roe_hist_{thscode}"
-    cached = cache.get(cache_key) if cache else None
+    cached = cache.get("financials", {}).get(cache_key) if cache else None
     if cached is not None:
         return cached, None
 
@@ -562,7 +572,7 @@ def fetch_cfo_ratio_history(
 ) -> tuple[list[dict], dict | None]:
     """计算近5年经营现金流/净利润比率（验证利润质量）。"""
     cache_key = f"cfo_ratio_{thscode}"
-    cached = cache.get(cache_key) if cache else None
+    cached = cache.get("cfo", {}).get(cache_key) if cache else None
     if cached is not None:
         return cached, None
 
@@ -714,8 +724,8 @@ def screen_one(
     """五闸门筛选核心逻辑（增强版）。
 
     改进点：
-      - ② 加入毛利率 ≥ 40% 门槛（周期股豁免）
-      - ② 加入 ROE 稳定性要求（非金融股需连续5年 ROE≥15%）
+      - ② 加入毛利率 ≥ 30% 门槛（周期股、金融股豁免）
+      - ② 加入 ROE > 15% 且 扣非ROE > 12%（金融股豁免 ROE 盈利门槛）
       - ③ 金融行业豁免负债率 < 50% 规则
       - ④ 加入 CFO 连续3年为正要求
       - 数据缺失：标记 "待核查" 而非直接排除
@@ -751,8 +761,14 @@ def screen_one(
     roe_excl = fin_latest.get("roe_excl")
     gross_margin = fin_latest.get("gross_margin")
 
-    roe_ok = roe is not None and roe >= 15
-    roe_excl_ok = roe_excl is None or roe_excl >= 12
+    if is_financial:
+        # 银行/保险等金融股 ROE 普遍低于工业股，豁免 ROE / 扣非ROE 门槛
+        roe_ok = True
+        roe_excl_ok = True
+        data_notes.append("金融股，豁免ROE/扣非ROE门槛")
+    else:
+        roe_ok = roe is not None and roe >= 15
+        roe_excl_ok = roe_excl is None or roe_excl >= 12
 
     if not roe_ok or not roe_excl_ok:
         reason = f"ROE={roe} 扣非ROE={roe_excl}"
@@ -774,9 +790,9 @@ def screen_one(
             data_notes="; ".join(data_notes) if data_notes else "",
         )
 
-    # 毛利率门槛：≥ 40%（周期股豁免，金融股豁免）
+    # 毛利率门槛：≥ 30%（周期股、金融股豁免）
     if gross_margin is not None and not is_cyclic and not is_financial:
-        if gross_margin < 40:
+        if gross_margin < 30:
             return StockMetrics(
                 ticker=thscode.replace(".SH", "").replace(".SZ", ""),
                 thscode=thscode,
@@ -789,7 +805,7 @@ def screen_one(
                 gross_margin=gross_margin,
                 cagr_3y=None,
                 cfo_ok=False,
-                gate_fail=f"②毛利率={gross_margin:.1f}%<40%",
+                gate_fail=f"②毛利率={gross_margin:.1f}%<30%",
                 is_financial=is_financial,
                 is_cyclic=is_cyclic,
             )
@@ -835,8 +851,10 @@ def screen_one(
             years = max(len(profits) - 1, 1)
             cagr = ((latest / earliest) ** (1 / years) - 1) * 100
     if cagr is None:
+        # 利润表历史不足，无法计算 CAGR：标记"待核查"，不直接排除
+        #（与闸门①/②/③其余数据缺失处理一致）
         data_notes.append("CAGR数据不足(需≥2年利润)")
-    if cagr is None or cagr <= 0:
+    elif cagr <= 0:
         return StockMetrics(
             ticker=thscode.replace(".SH", "").replace(".SZ", ""),
             thscode=thscode,
@@ -849,7 +867,7 @@ def screen_one(
             gross_margin=gross_margin,
             cagr_3y=cagr,
             cfo_ok=False,
-            gate_fail=f"⑤CAGR={cagr}",
+            gate_fail=f"⑤CAGR={cagr:.1f}%<=0",
             is_financial=is_financial,
             is_cyclic=is_cyclic,
             data_notes="; ".join(data_notes) if data_notes else "",
@@ -962,7 +980,7 @@ def process_one_stock(s: dict, vals: dict, conn, cache: dict) -> StockMetrics:
     if not metrics.gate_fail:
         pe_pct, pe_entry = fetch_pe_percentile(thscode, conn, cache)
         if pe_entry:
-            cache.update(pe_entry)
+            cache["valuations"].update(pe_entry)
         if pe_pct is not None:
             metrics.pe_percentile = pe_pct
             if pe_pct >= 30:
@@ -1201,7 +1219,7 @@ def write_result_file(
         f.write(
             "\n注：闸门①~⑤见上表；闸门⑥PE历史分位<30%为安全边际（akshare stock_value_em计算）；"
         )
-        f.write("闸门②毛利率≥40%门槛（周期股豁免）；闸门③金融股豁免负债率<50%；")
+        f.write("闸门②毛利率≥30%门槛（周期股、金融股豁免）；闸门③金融股豁免负债率<50%；")
         f.write("闸门④CFO需连续3年为正；数据缺失标记为'待核查'而非直接排除。\n")
     print(f"结果已写入：{out_path}", flush=True)
 
@@ -1366,7 +1384,7 @@ def run_ai_verification(
             f"【筛选范围】全市场共 {total_stocks} 只股票\n"
             f"【五闸门通过】{len(results_pass)} 只\n"
             f"【五闸门失败】{len(results_fail)} 只\n\n"
-            "【五闸门规则（增强版）】①PE_TTM<16且PB<3  ②ROE>15%且扣非ROE>12%且毛利率≥40%(周期股豁免)\n"
+            "【五闸门规则（增强版）】①PE_TTM<16且PB<3  ②ROE>15%且扣非ROE>12%（金融股豁免）且毛利率≥30%（周期股、金融股豁免）\n"
             "            ③资产负债率<50%(金融股豁免)  ④CFO最新一期>0且连续3年为正\n"
             "            ⑤3年净利CAGR>0\n\n"
             f"【通过股票详情】\n{pass_text}\n\n"
