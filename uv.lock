@@ -3018,6 +3018,7 @@ dependencies = [
     { name = "stockstats" },
     { name = "torch" },
     { name = "transformers" },
+    { name = "tushare" },
     { name = "typer" },
     { name = "yfinance" },
 ]
@@ -3122,6 +3123,7 @@ requires-dist = [
     { name = "torch", marker = "extra == 'full'", specifier = ">=2.0.0" },
     { name = "torch", marker = "extra == 'kronos'", specifier = ">=2.0.0" },
     { name = "transformers", specifier = ">=5.19.0" },
+    { name = "tushare" },
     { name = "tushare", marker = "extra == 'data'", specifier = ">=1.2.0" },
     { name = "tushare", marker = "extra == 'full'", specifier = ">=1.2.0" },
     { name = "tushare", marker = "extra == 'tushare'", specifier = ">=1.2.0" },
