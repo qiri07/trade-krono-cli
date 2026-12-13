@@ -116,14 +116,24 @@ def _fetch_minute_bars(ticker: str, period: str = PRIMARY_PERIOD) -> pd.DataFram
 
 
 def _check_resonance(ticker: str, ref_idx: int = -2) -> bool:
-    """三线共振盘中变体：5min / 15min / 60min 三周期 MACD DIF 同时 > 0。"""
+    """三线共振盘中变体：5min / 15min / 60min 三周期 MACD DIF 同时 > 0 且上升。
+
+    仅判断 DIF > 0 会把“三线共振向下（DIF>0 但下降）”也误报为共振；
+    加上 DIF[i] > DIF[i-1] 的方向条件，与 macd_rising 口径一致。
+    """
+    i = ref_idx
     for period in RESONANCE_PERIODS:
         df = _fetch_minute_bars(ticker, period)
         if df is None or len(df) < 30:
             return False
         closes = df["close"].tolist()
         dif = _calc_macd_dif(closes)
-        if dif[ref_idx] <= 0:
+        if len(dif) <= abs(i):
+            return False
+        di = dif[i]
+        if di != di or di <= 0:  # NaN 或非正，排除
+            return False
+        if di <= dif[i - 1]:  # DIF 未上升（向下/持平），排除
             return False
     return True
 

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import time
 from pathlib import Path
 
 import baostock as bs
@@ -60,42 +59,38 @@ def load_market_cap(
     fetched_quarter: dict[str, str] = {}
     if need_fetch:
         remaining: set[str] = set(need_fetch)
-        for attempt in range(3):
-            if not remaining:
-                break
+        # 单次尝试，baostock 不可达时快速放弃，不做 3 轮 × 30s 重试；
+        # 市值缺失的股票由 apply_market_cap_filter 保留（不剔除），不阻塞整个步骤。
+        try:
+            bs.login()
             try:
-                bs.login()
-                try:
-                    for tk in sorted(remaining):
-                        got = False
-                        for year_q in quarters:
-                            year, quarter = year_q.split("-")
-                            try:
-                                rs = bs.query_profit_data(code=tk, year=year, quarter=quarter)
-                                while rs.next():
-                                    row = rs.get_row_data()
-                                    val = float(row[9]) if row[9] else 0.0
-                                    if val > 0:
-                                        fetched[tk] = val
-                                        fetched_quarter[tk] = year_q
-                                        got = True
-                                        break
-                            except Exception as e:
-                                logger.warning(f"baostock 获取 {tk} 筹码集中度失败，已跳过: {e}")
-                                continue
-                            if got:
-                                break
+                for tk in sorted(remaining):
+                    got = False
+                    for year_q in quarters:
+                        year, quarter = year_q.split("-")
+                        try:
+                            rs = bs.query_profit_data(code=tk, year=year, quarter=quarter)
+                            while rs.next():
+                                row = rs.get_row_data()
+                                val = float(row[9]) if row[9] else 0.0
+                                if val > 0:
+                                    fetched[tk] = val
+                                    fetched_quarter[tk] = year_q
+                                    got = True
+                                    break
+                        except Exception as e:
+                            logger.warning(f"baostock 获取 {tk} 总股本失败，已跳过: {e}")
+                            continue
                         if got:
-                            remaining.discard(tk)
-                finally:
-                    bs.logout()
-            except Exception as e:
-                logger.warning(f"⚠️ baostock 总股本查询中断（第 {attempt + 1} 轮，登录/退出）: {str(e)[:80]}")
-            if remaining and attempt < 2:
-                logger.info(f"  第 {attempt + 1} 轮后仍缺 {len(remaining)} 只股本，30s 后重试")
-                time.sleep(30)
+                            break
+                    if got:
+                        remaining.discard(tk)
+            finally:
+                bs.logout()
+        except Exception as e:
+            logger.warning(f"⚠️ baostock 总股本查询中断（登录/退出）: {str(e)[:80]}")
         if remaining:
-            logger.warning(f"  股本最终缺失 {len(remaining)} 只（市值视为 None 剔除）")
+            logger.warning(f"  股本最终缺失 {len(remaining)} 只（市值视为 None，不剔除）")
 
     # 写回缓存
     if fetched:

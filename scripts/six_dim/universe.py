@@ -224,7 +224,10 @@ def screen(
     )
 
     # ── 股东户数 ──
-    holders = fetch_holder_counts() if fetch else {}
+    holder_codes = [x[0].code for x in val_pass]
+    holders = (
+        fetch_holder_counts(codes=holder_codes, date_str=date_str) if fetch else {}
+    )
 
     results: list[StockScore] = []
     for m, logic_score, pe, pb, h, v_score, v_detail in val_pass:

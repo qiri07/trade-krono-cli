@@ -52,6 +52,11 @@ def screen_one(
         df = pd.read_parquet(path)
         df["dt"] = pd.to_datetime(df["dt"])
         df = df.sort_values("dt", kind="stable").drop_duplicates("dt", keep="last").reset_index(drop=True)
+        # czsc 信号（笔/均线/三买）仅基于最近 ~250 根日线，更早历史不影响判断，
+        # 截断窗口可减少全市场扫描的内存与计算开销。
+        keep = INIT_N + 50
+        if len(df) > keep:
+            df = df.tail(keep).reset_index(drop=True)
         if len(df) < MIN_BARS:
             return {
                 "symbol": Path(path).stem,
