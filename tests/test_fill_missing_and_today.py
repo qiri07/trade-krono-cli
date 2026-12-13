@@ -29,12 +29,12 @@ class TestLoadSyncPlan:
         }
         p = tmp_path / "plan.json"
         p.write_text(json.dumps(plan), encoding="utf-8")
-        failed, need_today = load_sync_plan(p)
+        failed, need_today, _is_up_to_date = load_sync_plan(p)
         assert failed == ["sh.600519"]
         assert need_today == ["sz.000001", "sh.600000"]
 
     def test_missing_file_returns_empty(self, tmp_path) -> None:
-        failed, need_today = load_sync_plan(tmp_path / "nope.json")
+        failed, need_today, _is_up_to_date = load_sync_plan(tmp_path / "nope.json")
         assert failed == []
         assert need_today == []
 
@@ -42,14 +42,14 @@ class TestLoadSyncPlan:
         plan = {"plan": {"fetch_kline": {"tickers": ["sh.600519", "sz.000001"]}}}
         p = tmp_path / "plan.json"
         p.write_text(json.dumps(plan), encoding="utf-8")
-        failed, need_today = load_sync_plan(p)
+        failed, need_today, _is_up_to_date = load_sync_plan(p)
         assert failed == []
         assert need_today == ["sh.600519", "sz.000001"]
 
     def test_corrupt_json_returns_empty(self, tmp_path) -> None:
         p = tmp_path / "plan.json"
         p.write_text("{not valid json", encoding="utf-8")
-        failed, need_today = load_sync_plan(p)
+        failed, need_today, _is_up_to_date = load_sync_plan(p)
         assert failed == []
         assert need_today == []
 
@@ -99,7 +99,7 @@ class TestMainFlags:
             ),
             encoding="utf-8",
         )
-        failed, need_today = load_sync_plan(plan)
+        failed, need_today, _is_up_to_date = load_sync_plan(plan)
         assert failed == ["sh.600519"]
         assert need_today == []
 

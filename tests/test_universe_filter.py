@@ -294,6 +294,12 @@ class _FakeFinancialCache:
     def set_financial(self, ticker: str, date_str: str, data: dict) -> None:
         self.set_calls.append((ticker, date_str, data))
 
+    def get_financial_core(self, ticker: str) -> dict | None:
+        return None
+
+    def set_financial_core(self, ticker: str, data: dict) -> None:
+        return None
+
 
 def test_fetch_one_financial_cache_hit_skips_akshare(monkeypatch) -> None:
     """缓存命中且估值字段完整时直接返回，不触发 akshare import。"""
@@ -335,6 +341,96 @@ def test_fetch_one_financial_partial_hit_backfills_valuation(
     # 合并结果写回缓存
     assert len(cache.set_calls) == 1
     assert cache.set_calls[0][2]["pe_ttm"] == 15.0
+
+
+def test_fetch_one_financial_core_hit_skips_mult_period(monkeypatch) -> None:
+    """core 缓存命中且报告期一致 → 财报段复用，跳过多期财务/分红抓取。"""
+    import scripts.universe_filter as uf_mod
+
+    fake_ak = MagicMock()
+    monkeypatch.setitem(sys.modules, "akshare", fake_ak)
+    monkeypatch.setattr(
+        uf_financial, "_fetch_yjbb_batch",
+        lambda: {
+            "600519": {
+                "roe": 24.0, "operating_cashflow": 8.0,
+                "industry": "白酒Ⅱ", "report_period": "20260930",
+            }
+        },
+    )
+
+    class _CoreCache(_FakeFinancialCacheWithWrites):
+        def get_financial_core(self, ticker: str) -> dict | None:
+            return {
+                "debt_to_asset": 30.0,
+                "roe_median_5y_10y": 20.0,
+                "net_profit_3y_all_positive": True,
+                "operating_cashflow_3y_sum_positive": True,
+                "dividend_3y_consecutive": True,
+                "report_period": "20260930",
+                "industry": "白酒Ⅱ",
+            }
+
+    cache = _CoreCache()
+    ticker, data = uf_mod._fetch_one_financial(
+        "sh.600519", "2026-12-03", cache=cache
+    )
+
+    # core 字段已复用
+    assert data["roe_median_5y_10y"] == 20.0
+    assert data["net_profit_3y_all_positive"] is True
+    assert data["dividend_3y_consecutive"] is True
+    # 多期财务/分红抓取被跳过
+    fake_ak.stock_financial_analysis_indicator.assert_not_called()
+    fake_ak.stock_history_dividend_detail.assert_not_called()
+    # yjbb 单期字段仍写入
+    assert data["roe_single_period"] == 24.0
+
+
+def test_fetch_one_financial_core_period_mismatch_refetches(
+    monkeypatch,
+) -> None:
+    """core 报告期戳不一致（新报告期）→ 不命中，重新抓取并覆盖写回 core。"""
+    import scripts.universe_filter as uf_mod
+
+    fake_ak = MagicMock()
+    fake_ak.stock_value_em.return_value = _make_val_df()
+    fake_ak.stock_financial_analysis_indicator.return_value = _make_fin_df()
+    fake_ak.stock_history_dividend_detail.return_value = _make_div_df()
+    monkeypatch.setitem(sys.modules, "akshare", fake_ak)
+    monkeypatch.setattr(
+        uf_financial, "_fetch_yjbb_batch",
+        lambda: {
+            "600519": {
+                "roe": 24.0, "operating_cashflow": 8.0,
+                "industry": "白酒Ⅱ", "report_period": "20261231",
+            }
+        },
+    )
+
+    class _StaleCoreCache(_FakeFinancialCacheWithWrites):
+        def get_financial_core(self, ticker: str) -> dict | None:
+            # 旧报告期条目
+            return {
+                "debt_to_asset": 30.0,
+                "roe_median_5y_10y": 20.0,
+                "net_profit_3y_all_positive": True,
+                "operating_cashflow_3y_sum_positive": True,
+                "dividend_3y_consecutive": True,
+                "report_period": "20260930",
+            }
+
+    cache = _StaleCoreCache()
+    ticker, data = uf_mod._fetch_one_financial(
+        "sh.600519", "2026-12-03", cache=cache
+    )
+
+    # 报告期不一致 → 重新抓取
+    fake_ak.stock_financial_analysis_indicator.assert_called_once()
+    assert data["roe_median_5y_10y"] == 12.0  # 来自 _make_fin_df
+    # core 已覆盖写回新报告期
+    assert len(cache.core_set_calls) == 1
+    assert cache.core_set_calls[0][1]["report_period"] == "20261231"
 
 
 def test_fetch_one_financial_skip_valuation(monkeypatch) -> None:
@@ -394,12 +490,19 @@ class _FakeFinancialCacheWithWrites:
     def __init__(self, hits: dict[str, dict] | None = None) -> None:
         self._hits = hits or {}
         self.set_calls: list[tuple[str, str, dict]] = []
+        self.core_set_calls: list[tuple[str, dict]] = []
 
     def get_financial(self, ticker: str, date_str: str) -> dict | None:
         return self._hits.get(ticker)
 
     def set_financial(self, ticker: str, date_str: str, data: dict) -> None:
         self.set_calls.append((ticker, date_str, dict(data)))
+
+    def get_financial_core(self, ticker: str) -> dict | None:
+        return None
+
+    def set_financial_core(self, ticker: str, data: dict) -> None:
+        self.core_set_calls.append((ticker, dict(data)))
 
 
 def _make_empty_df() -> pd.DataFrame:

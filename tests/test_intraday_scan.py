@@ -62,7 +62,7 @@ def _make_mock_akshare(**by_ticker_symbol: MagicMock) -> MagicMock:
 
 class TestCalcMa:
     def test_returns_correct_moving_average(self) -> None:
-        closes = [1, 2, 3, 4, 5, 6, 7]
+        closes = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0]
         ma = _calc_ma(closes, 3)
         assert len(ma) == len(closes)
         assert ma[0] != ma[0] and ma[1] != ma[1]  # NaN
@@ -179,6 +179,20 @@ class TestCheckResonance:
     def test_any_negative_dif(self) -> None:
         """任意周期 DIF <= 0 → False（mock _fetch_minute_bars 返回下跌序列）。"""
         closes = [float(100 - i * 2.0) for i in range(40)]
+        with patch("scripts.intraday_scan._fetch_minute_bars") as mock_fetch:
+            mock_fetch.return_value = _make_df(closes)
+            result = _check_resonance("sh.600519")
+            assert result is False
+
+    def test_positive_but_falling_dif(self) -> None:
+        """DIF > 0 但下降（三线共振向下） → False，不应误报为共振。
+
+        价格先涨后跌，使最新 DIF 仍为正但已转向下降；旧逻辑仅判断
+        DIF > 0 会误报为 True，新逻辑要求 DIF 上升，应返回 False。
+        """
+        closes = [float(10 + i * 0.3) for i in range(30)] + [
+            float(18.5 - i * 0.4) for i in range(10)
+        ]
         with patch("scripts.intraday_scan._fetch_minute_bars") as mock_fetch:
             mock_fetch.return_value = _make_df(closes)
             result = _check_resonance("sh.600519")
