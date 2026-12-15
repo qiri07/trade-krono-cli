@@ -92,9 +92,10 @@ def run(
             # 3) 覆盖度校验
             print("[3/3] 覆盖度校验...", flush=True)
             cov = daily_coverage(asof)
+            hit_rate_str = f"{cov['hit_rate']:.2%}" if cov['hit_rate'] is not None else "N/A"
             print(
                 f"     {cov['date']}: active={cov['active_symbols']}, "
-                f"hits={cov['hits']}, rate={cov['hit_rate']:.2%}",
+                f"hits={cov['hits']}, rate={hit_rate_str}",
                 flush=True,
             )
 
