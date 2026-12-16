@@ -275,4 +275,46 @@ __all__ = [
     "pd",
     "requests",
     "_YAML_AVAILABLE",
-]
+    "get_stock_name",
+],
+
+
+
+def get_stock_name(ticker: str) -> str:
+    """根据股票代码返回对应的 A 股全名。
+
+    支持多种代码格式：
+    - 6位纯数字：'600050', '000049', '300910'
+    - 带交易所前缀：'sh.600050', 'sz.000049'
+    - 混合格式：'01299' (港股，返回代码自身)
+
+    策略：
+    1. 先从 STOCK_NAMES 缓存（5510 只 A 股）查找
+    2. 未命动，normalize_ticker_key 归一化后再试
+    3. 若仍未命中，返回原代码（便于上游容错）
+
+    Args:
+        ticker: 股票代码字符串
+
+    Returns:
+        股票全名，或未找到时返回原代码字符串
+    """
+    from scripts._utils.ticker import normalize_ticker_key
+
+    # 步骤 1：直接用 6 位数字键查找（例如 '600050'、'000049'）
+    code_digits = ''.join(filter(str.isdigit, ticker))
+    if len(code_digits) == 6:
+        name = STOCK_NAMES.get(code_digits)
+        if name:
+            return name
+
+    # 步骤 2：归一化后查找（处理 sh./sz. 前缀等）
+    normalized = normalize_ticker_key(ticker)
+    code_from_norm = ''.join(filter(str.isdigit, normalized))
+    if len(code_from_norm) == 6:
+        name = STOCK_NAMES.get(code_from_norm)
+        if name:
+            return name
+
+    # 步骤 3：未找到，返回原代码（便于上游容错）
+    return ticker
