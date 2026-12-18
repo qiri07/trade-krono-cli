@@ -156,6 +156,20 @@ def evaluate_ticker(
     if metrics.close < rules.min_price:
         reasons.append("low_price")
 
+    # ── 异常数据检测 ──────────────────────────────────────────────
+    # pe_ttm 负值：PE 为负表示公司扣非后亏损
+    if metrics.pe_ttm is not None and metrics.pe_ttm < 0:
+        reasons.append("pe_negative")
+    # roe 中位数负值：ROE 为负表示扣非后净利为负（持续亏损）
+    if metrics.roe_median_5y_10y is not None and metrics.roe_median_5y_10y < 0:
+        reasons.append("roe_negative")
+    # 资产负债率越界：<0 或 >100 为非法值
+    if metrics.debt_to_asset is not None and (metrics.debt_to_asset < 0 or metrics.debt_to_asset > 100):
+        reasons.append("debt_to_asset_overflow")
+    # avg_amount_20d 负值：成交额不应为负
+    if metrics.avg_amount_20d is not None and metrics.avg_amount_20d < 0:
+        reasons.append("avg_amount_negative")
+
     if metrics.market_cap_yi is not None:
         if metrics.market_cap_yi < rules.min_market_cap_yi:
             reasons.append("low_market_cap")
@@ -178,6 +192,33 @@ def evaluate_ticker(
         elif camp == "cycle":
             reasons.extend(_eval_cycle_screen(metrics, rules))
 
+        # ── 股票健康度评分 ──────────────────────────────────────────────
+    # 根据各项指标判定健康度，出现指定负值情况直接判定为 0 分
+    # 否则保持满分 100
+    score = 100.0
+    
+    # PE 负值：直接判定为 0 分
+    if metrics.pe_ttm is not None and metrics.pe_ttm < 0:
+        score = 0.0
+    # ROE 中位数负值：直接判定为 0 分
+    elif metrics.roe_median_5y_10y is not None and metrics.roe_median_5y_10y < 0:
+        score = 0.0
+    # 资产负债率越界：直接判定为 0 分
+    elif metrics.debt_to_asset is not None and (metrics.debt_to_asset < 0 or metrics.debt_to_asset > 100):
+        score = 0.0
+    # 现金流负值：直接判定为 0 分
+    elif metrics.operating_cashflow_3y_sum_positive is False:
+        score = 0.0
+        reasons.append("cashflow_negative")
+    # 最新净利润<1亿（10000万）：直接判定为 0 分
+    elif metrics.net_profit is not None and metrics.net_profit < 100_000_000:
+        score = 0.0
+        reasons.append("net_profit_low")
+    # 否则保持满分 100（无需额外扣分）
+    
+    score = max(0.0, min(100.0, score))
+    metrics.health_score = score
+    
     return reasons
 
 

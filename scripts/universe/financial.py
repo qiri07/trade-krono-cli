@@ -435,6 +435,20 @@ def _fetch_one_financial(
         except Exception as exc:  # noqa: BLE001
             logger.debug(f"{ticker} 财务缓存写入失败: {exc}")
 
+    # ── 异常值检测写回缓存前 ──────────────────────────────────────
+    # 在写入持久化缓存前检测财务指标异常，供下游步骤参考
+    _anomaly_reasons: list[str] = []
+    if data.get("pe_ttm") is not None and data["pe_ttm"] < 0:
+        _anomaly_reasons.append("pe_negative")
+    if data.get("roe_median_5y_10y") is not None and data["roe_median_5y_10y"] < 0:
+        _anomaly_reasons.append("roe_negative")
+    if data.get("debt_to_asset") is not None and (data["debt_to_asset"] < 0 or data["debt_to_asset"] > 100):
+        _anomaly_reasons.append("debt_to_asset_overflow")
+    if data.get("operating_cashflow") is not None and data["operating_cashflow"] < 0:
+        _anomaly_reasons.append("cashflow_negative")
+    if _anomaly_reasons:
+        data["_anomaly_reasons"] = _anomaly_reasons  # 标记供下游步骤参考
+
     # 轻量限流，避免对单只股票连续多接口调用触发限流
     time.sleep(0.2)
     return ticker, data

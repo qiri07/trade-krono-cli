@@ -16,7 +16,7 @@ class UniverseRules:
     min_listing_days: int = 30
     min_listing_bars: int = 20
     max_suspension_days_30d: int = 5
-    min_price: float = 1.0
+    min_price: float = 3.0
     min_avg_amount_20d: float = 50_000_000.0
     max_stale_calendar_days: int = 5
     require_market_cap: bool = False
@@ -76,6 +76,8 @@ class TickerMetrics:
     pcf_ttm: float | None = None  # 市现率 TTM
     ev_ebitda: float | None = None  # EV/EBITDA
     dividend_yield: float | None = None  # 股息率 TTM（%）
+    fcf_3y_sum: float | None = None  # 近3年自由现金流累计（operating_cashflow - capex）
+    net_profit: float | None = None  # 最新净利润（元，用于低净利过滤）
     debt_to_asset: float | None = None  # 资产负债率（%）
     roe_median_5y_10y: float | None = None  # 近5-10年 ROE 中位数（%）
     pe_percentile_5y: float | None = None  # PE 近5年历史分位（0-100）
@@ -85,6 +87,7 @@ class TickerMetrics:
     dividend_3y_consecutive: bool | None = None  # 是否连续3年分红
     industry_camp: str | None = None  # "stable" | "cycle" | "other"
     reasons: list[str] = field(default_factory=list)
+    health_score: float = 100.0  # 股票健康度评分（0-100，越高越健康）
 
     @property
     def passed(self) -> bool:

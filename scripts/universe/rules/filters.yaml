@@ -1,0 +1,19 @@
+# 股票池过滤规则配置
+# 可通过修改本文件阈值，无需动用代码
+
+# 价格相关阈值
+min_price_yuan = 3.0          # 最低股价阈值（元）
+min_market_cap_yi = 20.0      # 最小市值下限（亿元）
+
+# 现金流相关阈值
+min_cashflow_positive = true  # 是否要求经营现金流累计为正
+
+# 盈利相关阈值
+min_roe_median = 3.0          # ROE中位数最低阈值（%）
+max_debt_to_asset = 100.0     # 资产负债率上限（%）
+
+# 质量评分阈值
+min_health_score = 70.0       # 最低健康度评分阈值
+
+# 行业筛选
+enable_industry_screen = true # 是否启用分行业财务筛选
