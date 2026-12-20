@@ -227,7 +227,7 @@ class Settings:
     data_provider: str = field(default_factory=lambda: os.getenv("DATA_PROVIDER", "baostock"))
     """主数据源：baostock / akshare / mootdx / tushare"""
     data_fallback: str = field(
-        default_factory=lambda: os.getenv("DATA_FALLBACK", "akshare,mootdx,tushare"),
+        default_factory=lambda: os.getenv("DATA_FALLBACK", "akshare,mootdx,tushare,tonghuashun"),
     )
     """备用数据源，逗号分隔，按优先级排列"""
     akshare_enabled: bool = field(
