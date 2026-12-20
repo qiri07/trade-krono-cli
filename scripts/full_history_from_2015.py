@@ -22,6 +22,7 @@ import pandas as pd
 from loguru import logger
 
 from scripts._utils import CACHE_DB, get_all_tickers, get_provider_chain, get_sqlite_conn
+from scripts._utils.ticker import market_key, market_scope
 from trade_krono_cli.cache import get_cache
 from trade_krono_cli.cli_commands.core import _load_env
 from trade_krono_cli.data_providers.factory import get_data_factory
@@ -142,6 +143,10 @@ def main(start_date: str, end_date: str) -> None:
     logger.info(f"🚀 启动历史回退同步：{start_date} ~ {end_date}")
 
     all_tickers = get_all_tickers()
+    # 市场范围过滤：仅保留 A 股，剔除 ETF/北交所/港股
+    scope = market_scope()
+    if scope is not None:
+        all_tickers = [t for t in all_tickers if market_key(t) in scope]
     logger.info(f"📋 共 {len(all_tickers)} 只股票待处理")
 
     # 先检查哪些股票需要补全

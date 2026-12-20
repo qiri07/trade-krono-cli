@@ -18,6 +18,7 @@ from scripts._utils.launch_signal_scan.kline import _load_kline_from_cache
 from scripts._utils.launch_signal_scan.params import _grid_param_sets, _tune_params
 from scripts._utils.launch_signal_scan.push import _push_feishu
 from scripts._utils.launch_signals import LaunchSignalParams
+from scripts._utils.macd_ma_screener.names import _fetch_all_stock_names
 from trade_krono_cli.config import get_settings
 
 
@@ -28,6 +29,7 @@ def _run_scan_once(
     db_path: Path,
     params: LaunchSignalParams,
     min_score: float,
+    name_map: dict[str, str] | None = None,
 ) -> tuple[list[dict[str, object]], list[dict[str, object]]]:
     """单次扫描全部候选，返回 (all_results, signals)。
 
@@ -56,7 +58,7 @@ def _run_scan_once(
             logger.warning(f"⚠️ {ticker} 信号计算失败：{exc}")
             continue
 
-        entry = _build_launch_signal_entry(ticker, result, meta)
+        entry = _build_launch_signal_entry(ticker, result, meta, name_map)
         results.append(entry)
         if result.signal:
             signals.append(entry)
@@ -142,6 +144,11 @@ def run_scan(
     )
     logger.info(f"📊 启动信号扫描：候选股票池 {len(universe)} 只（日期={date_str}）")
 
+    # ── 名称映射：优先从 stock_name_cache 获取（metadata 中 name 可能为空） ──
+    name_map = _fetch_all_stock_names(date_str)
+    if not name_map:
+        logger.warning("⚠️ 名称映射为空，信号结果中可能不显示股票名称")
+
     # ── 基准参数 ──
     base_params = (
         params
@@ -170,7 +177,7 @@ def run_scan(
 
         for gname, gparams, gmin_score in param_groups:
             results, signals = _run_scan_once(
-                date_str, universe, meta, db_path, gparams, gmin_score
+                date_str, universe, meta, db_path, gparams, gmin_score, name_map
             )
             logger.info(
                 f"   网格组 [{gname}]：扫描 {len(results)} 只，触发信号 {len(signals)} 只 "
@@ -233,7 +240,7 @@ def run_scan(
                 min_score if iteration == 0 else max(20.0, min_score - 10.0 * iteration)
             )
             results, signals = _run_scan_once(
-                date_str, universe, meta, db_path, cur_params, cur_min_score
+                date_str, universe, meta, db_path, cur_params, cur_min_score, name_map
             )
             logger.info(
                 f"   第 {iteration} 轮：扫描 {len(results)} 只，触发信号 {len(signals)} 只 "

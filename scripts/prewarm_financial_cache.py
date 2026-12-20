@@ -21,7 +21,7 @@ from loguru import logger
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from scripts._utils import expected_trading_day, load_metadata_index  # noqa: E402
+from scripts._utils import expected_trading_day, get_all_tickers  # noqa: E402
 from scripts.universe.financial import (  # noqa: E402
     _VALUATION_FIELDS,
     _fetch_one_financial,
@@ -30,14 +30,12 @@ from trade_krono_cli.cache import get_cache  # noqa: E402
 
 
 def _load_tickers() -> list[str]:
-    """从 metadata.json 读取 A 股 ticker 列表（沪深带前缀，去重排序）。"""
-    meta = load_metadata_index()
-    tickers: set[str] = set()
-    for key in meta:
-        # load_metadata_index 已归一化键（sh.600519 / 600519 两种写法并存）
-        if key.startswith(("sh.", "sz.")):
-            tickers.add(key)
-    return sorted(tickers)
+    """读取 A 股 ticker 列表（沪深带前缀，去重排序）。
+
+    使用 get_all_tickers() 以应用 MARKET 范围过滤（MARKET=a 时只返回沪深 A 股，
+    剔除 ETF/北交所/港股），避免重复处理非 A 股股票。
+    """
+    return get_all_tickers()
 
 
 def prewarm(

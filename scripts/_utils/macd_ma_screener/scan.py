@@ -16,7 +16,12 @@ from scripts._utils import (
     is_st_name,
     normalize_ticker_key,
 )
-from scripts._utils.ticker import market_key, market_scope
+from scripts._utils.ticker import (
+    is_convertible_bond_ticker,
+    is_index_ticker,
+    market_key,
+    market_scope,
+)
 from scripts.indicators import calc_ma as _indicators_calc_ma
 
 from .indicators import calc_macd_dif
@@ -42,10 +47,24 @@ def _scan_all(
         "SELECT ticker, data FROM kline_cache WHERE ticker NOT LIKE 'bj.%' AND ticker NOT LIKE 'hk.%'"
     ).fetchall()
     conn.close()
-    # 今日流程 MARKET=a 时剔除 ETF（默认保留 ETF 纯技术面参与，与 get_astock_tickers 口径一致）
+    # 对同一 ticker 只保留一条记录（保留 K 线数据最长的，避免重复记录导致同一股票被扫描多次）
+    best_by_ticker: dict[str, tuple[bytes, int]] = {}
+    for tk, data in rows:
+        cur_len = len(data)
+        if tk not in best_by_ticker or cur_len > best_by_ticker[tk][1]:
+            best_by_ticker[tk] = (data, cur_len)
+    rows = [(tk, d) for tk, (d, _) in best_by_ticker.items()]
+    # 今日流程 MARKET=a 时剔除 ETF/指数/转债，仅保留纯 A 股股票
     scope = market_scope()
     if scope is not None:
-        rows = [(t, d) for t, d in rows if market_key(t) in scope]
+        rows = [
+            (t, d)
+            for t, d in rows
+            if market_key(t) in scope
+            and not is_etf_ticker(t)
+            and not is_index_ticker(t)
+            and not is_convertible_bond_ticker(t)
+        ]
 
     results: list[dict[str, object]] = []
     skipped: dict[str, int] = defaultdict(int)

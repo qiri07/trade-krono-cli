@@ -89,7 +89,13 @@ def load_fundamentals(
                 continue
             code = key[len("income_") :]
             try:
-                incomes[code] = json.loads(data).get("items", [])
+                parsed = json.loads(data)
+                if isinstance(parsed, dict):
+                    incomes[code] = parsed.get("items", [])
+                elif isinstance(parsed, list):
+                    incomes[code] = parsed
+                else:
+                    incomes[code] = []
             except json.JSONDecodeError:
                 continue
 

@@ -12,7 +12,7 @@ from __future__ import annotations
 import argparse
 import sys
 import time
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -245,19 +245,19 @@ def scan_multi_head_stocks(
     total = len(tickers)
     logger.info(f"🔍 开始扫描 {total} 只股票，最大并发 {max_workers}...")
 
-    # 批量分析
+    # 批量分析（带超时，避免单只股票挂起导致整个扫描停止）
+    _SCAN_TIMEOUT_S = 20  # 单只股票分析超时秒数
     with ThreadPoolExecutor(max_workers=max_workers) as executor:
         future_to_ticker = {executor.submit(analyze_stock, ticker): ticker for ticker in tickers}
 
         completed = 0
-        for future in as_completed(future_to_ticker):
+        for future in list(future_to_ticker.keys()):
             ticker = future_to_ticker[future]
             completed += 1
             if completed % 500 == 0:
                 logger.info(f"  进度: {completed}/{total} ({completed * 100 // total}%)")
-
             try:
-                result = future.result()
+                result = future.result(timeout=_SCAN_TIMEOUT_S)
                 if result.get("status") == "ok":
                     name = result.get("name", "")
                     # 剔除 ST / *ST 等异常股票
@@ -267,6 +267,8 @@ def scan_multi_head_stocks(
                     # 筛选多头排列且分数>=50的股票
                     if result.get("ma_signal") == "多头排列✅" and result.get("score", 0) >= 50:
                         results.append(result)
+            except TimeoutError:
+                logger.warning(f"  ⏱️ {ticker} 分析超时（>{_SCAN_TIMEOUT_S}s），跳过")
             except Exception as e:
                 logger.warning(f"  ⚠️ {ticker} 分析失败: {e}")
 
