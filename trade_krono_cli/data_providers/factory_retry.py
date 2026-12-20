@@ -207,8 +207,15 @@ def fetch_kline_with_retry(
                     f"✅ K 线获取成功: {ticker} ← {name} ({len(data.timestamps)} 条)"
                 )
                 return data
-            # 空数据不重试，直接返回 None
-            logger.debug(f"{name} 返回空数据: {ticker}")
+            # 空数据：尝试 1 次后重试（可能是瞬时空响应，如 provider 维护窗口）
+            # 若再次为空，则视为真正空数据，返回 None
+            logger.debug(f"{name} 返回空数据（第 1 次）: {ticker}")
+            if attempt == 0:
+                # 第 1 次空数据，等待后重试
+                time.sleep(policy.base_delay)
+                continue
+            # 已重试 1 次仍为空，视为真正空数据
+            logger.debug(f"{name} 返回空数据（第 2 次，放弃）: {ticker}")
             return None
         except policy.retry_on as e:
             # 可重试异常：网络错误、超时等

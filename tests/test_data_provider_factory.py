@@ -30,6 +30,7 @@ class TestDataProviderFactory:
             "efinance",
             "easyquotation",
             "adk",
+            "baidu",
         ]
         assert factory.provider_chain == [
             "baostock",
@@ -41,6 +42,7 @@ class TestDataProviderFactory:
             "efinance",
             "easyquotation",
             "adk",
+            "baidu",
         ]
 
     def test_custom_chain(self) -> None:

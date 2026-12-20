@@ -313,6 +313,13 @@ STEPS: list[Step] = [
         timeout=3600,
     ),
     Step(
+        name="strict",
+        description="严格筛选：PE>0, PE<30, 自由现金流>0, 毛利率>=20%, 资产负债率<70%, 分红股息率>=4%",
+        command=["uv", "run", "python", "scripts/strict_screen.py"],
+        enabled_by_default=True,
+        depends_on=["universe"],
+    ),
+    Step(
         name="intraday",
         description="盘中技术信号扫描（intraday_scan.py，默认推送）",
         command=[
@@ -450,6 +457,7 @@ STEPS: list[Step] = [
             "sixdim",
             "fivemust",
             "launch_signal",
+            "strict",
         ],
         timeout=10800,
     ),

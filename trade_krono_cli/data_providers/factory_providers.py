@@ -177,6 +177,12 @@ class ProviderInstanceManager:
                 )
 
                 registry[name] = AdkDataProvider
+            elif name == "baidu":
+                from trade_krono_cli.data_providers.baidu_provider import (
+                    BaiduFinanceProvider,
+                )
+
+                registry[name] = BaiduFinanceProvider
             else:
                 logger.warning(f"未知的 Provider 名称: {name}")
                 return None

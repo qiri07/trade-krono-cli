@@ -144,15 +144,31 @@ def _persist_metadata(
 ) -> None:
     """保存元数据到 JSON（原子写，避免读到半截文件）。
 
-    全量模式写入前清理旧 metadata 中的 key（防止 key 格式不一致的残留数据
-    被并入新结果）。
+    只保留 A 股（sh./sz. 前缀，非 ETF），过滤港股/北交所/ETF，
+    确保 metadata.json 文件体积控制在 5000+ 条 A 股数据。
 
     Args:
         results: 待持久化的元数据映射
         use_checkpoint: 是否完成后清除 checkpoint，默认 True
     """
-    # 清理旧 metadata 中不在当前结果的 key（防止残留数据）
-    stale = [k for k in _load_existing_metadata() if k not in results]
+    from scripts._utils.ticker import is_etf_ticker
+
+    # 只保留 A 股 ticker（sh./sz. 前缀，非 ETF），过滤港股/北交所/ETF
+    astock_results: dict[str, _StockMetadata | None] = {}
+    for k, v in results.items():
+        if k.startswith(("sh.", "sz.")) and not is_etf_ticker(k):
+            astock_results[k] = v
+    results = astock_results
+
+    # 清理旧 metadata 中不在当前结果的 key（防止残留数据），仅处理 A 股 key，
+    # 避免旧的港股/ETF/北交所 key 被保留为 None 写入新文件
+    stale = [
+        k
+        for k in _load_existing_metadata()
+        if k not in results
+        and k.startswith(("sh.", "sz."))
+        and not is_etf_ticker(k)
+    ]
     for k in stale:
         results.setdefault(k, None)
 

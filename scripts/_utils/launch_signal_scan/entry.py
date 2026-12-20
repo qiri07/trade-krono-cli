@@ -26,13 +26,24 @@ def _build_launch_signal_entry(
     ticker: str,
     result: LaunchSignalResult,
     metadata: dict[str, dict[str, object]],
+    name_map: dict[str, str] | None = None,
 ) -> dict[str, object]:
-    """构造单只信号的 JSON 条目。"""
+    """构造单只信号的 JSON 条目。
+
+    优先从 ``name_map`` 获取股票名称（来自 stock_name_cache，命中不联网），
+    缺失时回退到 metadata 中的 name 字段。
+    """
     code6 = _ticker_to_code6(ticker)
     name = ""
-    meta = _lookup_meta(metadata, ticker)
-    if isinstance(meta, dict):
-        name = str(meta.get("name", "") or "")
+    # 优先使用独立的名称映射（stock_name_cache，数据更完整）
+    if name_map:
+        bare = code6
+        name = str(name_map.get(bare, "") or "")
+    # 回退：从 metadata 中获取
+    if not name:
+        meta = _lookup_meta(metadata, ticker)
+        if isinstance(meta, dict):
+            name = str(meta.get("name", "") or "")
     entry: dict[str, object] = {
         "ticker": ticker,
         "code": code6,

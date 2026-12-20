@@ -10,7 +10,15 @@ from pathlib import Path
 
 import pandas as pd
 
-from scripts._utils import CACHE_DB, get_sqlite_conn, is_bse_or_hk, is_etf_ticker, is_st_name
+from scripts._utils import (
+    CACHE_DB,
+    get_sqlite_conn,
+    is_bse_or_hk,
+    is_convertible_bond_ticker,
+    is_etf_ticker,
+    is_index_ticker,
+    is_st_name,
+)
 from scripts.stock_name_cache import (
     batch_get_cached_stock_names,
     ensure_stock_name_table,
@@ -148,8 +156,14 @@ def _exclude_st_tickers(tickers: list[str]) -> list[str]:
 
 
 def _filter_paths(paths: list[Path]) -> list[Path]:
-    """过滤掉北交所/港股/ETF，仅保留 A 股（沪深），并剔除 ST/退市。"""
-    paths = [p for p in paths if not is_bse_or_hk(p.stem) and not is_etf_ticker(p.stem)]
+    """过滤掉北交所/港股/ETF/指数/转债，仅保留 A 股（沪深），并剔除 ST/退市。"""
+    paths = [
+        p for p in paths
+        if not is_bse_or_hk(p.stem)
+        and not is_etf_ticker(p.stem)
+        and not is_index_ticker(p.stem)
+        and not is_convertible_bond_ticker(p.stem)
+    ]
     paths = [p for p in paths if p.stem in set(_exclude_st_tickers([p.stem for p in paths]))]
     return paths
 

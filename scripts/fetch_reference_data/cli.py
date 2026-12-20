@@ -121,6 +121,7 @@ def _filter_tickers(tickers: list[str]) -> list[str]:
         过滤后的 ticker 列表
     """
     tickers = [t for t in tickers if not t.startswith("bj.")]
+    tickers = [t for t in tickers if not t.startswith("hk.")]
     tickers = [t for t in tickers if not is_etf_ticker(t)]
     return tickers
 
