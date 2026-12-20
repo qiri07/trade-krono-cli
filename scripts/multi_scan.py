@@ -12,7 +12,7 @@ from __future__ import annotations
 import argparse
 import sys
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -251,7 +251,7 @@ def scan_multi_head_stocks(
         future_to_ticker = {executor.submit(analyze_stock, ticker): ticker for ticker in tickers}
 
         completed = 0
-        for future in list(future_to_ticker.keys()):
+        for future in as_completed(future_to_ticker):
             ticker = future_to_ticker[future]
             completed += 1
             if completed % 500 == 0:

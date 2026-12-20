@@ -102,8 +102,8 @@ def is_convertible_bond_ticker(ticker: str) -> bool:
 def is_valid_astock(ticker: str) -> bool:
     """判断 ticker 是否为有效的 A 股股票（全局统一过滤口径）。
 
-    同时排除：北交所、港股、ETF、指数、可转债、ST/退市（由元数据/名称判断需
-    单独传入 metadata，本函数仅做代码前缀层面的过滤）。
+    同时排除：北交所、港股、ETF、指数、可转债（ST/退市需由元数据/名称判断，
+    本函数仅做代码前缀层面的过滤，不包含 ST 过滤）。
 
     等价于：not is_bse_or_hk(t) and not is_etf_ticker(t) and not is_index_ticker(t)
     and not is_convertible_bond_ticker(t)。
@@ -112,7 +112,7 @@ def is_valid_astock(ticker: str) -> bool:
         ticker: 带交易所前缀的 ticker，如 "sh.600519"。
 
     Returns:
-        True 表示该 ticker 是纯 A 股股票（非 ST、非转债、非指数、非 ETF）。
+        True 表示该 ticker 是纯 A 股股票（非转债、非指数、非 ETF）。
     """
     return (
         not is_bse_or_hk(ticker)
