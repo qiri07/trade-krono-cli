@@ -1,136 +1,137 @@
 """trade_krono_cli.data_providers.rate_limiter 单元测试。
 
-覆盖 RateLimitConfig 与 RateLimiter 的滑动窗口限流、冷却期、统计等逻辑。
-所有测试通过显式传入 RateLimitConfig 构造实例，避免依赖全局 Settings。
+覆盖 RateLimiter 的滑动窗口限流、冷却期、统计等逻辑。
 """
 
 from __future__ import annotations
 
-import time
-
-from trade_krono_cli.data_providers.rate_limiter import RateLimitConfig, RateLimiter
+from trade_krono_cli.data_providers.rate_limiter import RateLimiter, get_instance, get_rate_limiter
 
 
-def _make_config(**overrides) -> RateLimitConfig:
-    """构造测试用限流配置，默认值极小以便快速触发限流。"""
-    defaults = {
-        "max_requests_per_second": 2,
-        "min_interval_seconds": 0.05,
-        "burst_size": 10,
-        "cooldown_seconds": 0.2,
-        "max_retries": 3,
-        "base_backoff": 0.01,
-        "max_backoff": 0.1,
-    }
-    defaults.update(overrides)
-    return RateLimitConfig(**defaults)  # type: ignore[arg-type]
+class TestRateLimiterSingleton:
+    """RateLimiter 单例测试。"""
 
+    def test_get_rate_limiter_returns_same_instance(self) -> None:
+        r1 = get_rate_limiter()
+        r2 = get_rate_limiter()
+        assert r1 is r2
 
-class TestRateLimitConfig:
-    """RateLimitConfig 默认值与 from_settings 映射测试。"""
-
-    def test_default_values(self) -> None:
-        cfg = RateLimitConfig()
-        assert cfg.max_requests_per_second == 2
-        assert cfg.min_interval_seconds == 0.5
-        assert cfg.burst_size == 10
-        assert cfg.cooldown_seconds == 60.0
-        assert cfg.max_retries == 5
-        assert cfg.base_backoff == 2.0
-        assert cfg.max_backoff == 300.0
-
-    def test_custom_values(self) -> None:
-        cfg = _make_config(max_requests_per_second=5, cooldown_seconds=10.0)
-        assert cfg.max_requests_per_second == 5
-        assert cfg.cooldown_seconds == 10.0
+    def test_get_instance_returns_same_instance(self) -> None:
+        r1 = get_instance()
+        r2 = get_instance()
+        assert r1 is r2
 
 
 class TestRateLimiterAcquire:
     """RateLimiter.acquire 等待时间计算测试。"""
 
+    def setup_method(self) -> None:
+        """每个测试前重置限流器状态。"""
+        RateLimiter.reset_for_testing()
+
     def test_acquire_immediately_when_empty(self) -> None:
-        limiter = RateLimiter(config=_make_config())
-        wait = limiter.acquire("provider_a")
+        limiter = RateLimiter.get_instance()
+        wait = limiter.acquire("test_provider")
         assert wait == 0.0
 
-    def test_acquire_respects_per_second_limit(self) -> None:
-        cfg = _make_config(max_requests_per_second=1, min_interval_seconds=0.0)
-        limiter = RateLimiter(config=cfg)
-        # 第一次立即
-        assert limiter.acquire("p") == 0.0
-        # 第二次在同一秒内应被限流
-        wait = limiter.acquire("p")
-        assert wait > 0.0
-
     def test_acquire_respects_min_interval(self) -> None:
-        cfg = _make_config(max_requests_per_second=100, min_interval_seconds=0.5)
-        limiter = RateLimiter(config=cfg)
-        assert limiter.acquire("p") == 0.0
-        wait = limiter.acquire("p")
-        assert 0.0 < wait <= 0.5
-
-    def test_acquire_providers_independent(self) -> None:
-        limiter = RateLimiter(config=_make_config(max_requests_per_second=1))
-        assert limiter.acquire("p1") == 0.0
-        # p2 不受 p1 限制（每秒限制为1，但不同 provider 独立计数）
-        assert limiter.acquire("p2") == 0.0
-
-    def test_acquire_cooldown_after_429(self) -> None:
-        cfg = _make_config(cooldown_seconds=0.2)
-        limiter = RateLimiter(config=cfg)
-        limiter.record_429("p")
-        wait = limiter.acquire("p")
-        assert 0.0 < wait <= 0.2
-        # 冷却期结束后应立即可用
-        time.sleep(0.21)
-        assert limiter.acquire("p") == 0.0
-
-    def test_acquire_cooldown_provider_isolation(self) -> None:
-        limiter = RateLimiter(config=_make_config(cooldown_seconds=0.2))
-        limiter.record_429("p1")
-        assert limiter.acquire("p1") > 0.0
-        # p2 不受 p1 冷却影响
-        assert limiter.acquire("p2") == 0.0
-
-    def test_acquire_window_slide(self) -> None:
-        cfg = _make_config(max_requests_per_second=2, min_interval_seconds=0.0)
-        limiter = RateLimiter(config=cfg)
-        assert limiter.acquire("p") == 0.0
-        assert limiter.acquire("p") == 0.0
-        # 第三次在同一秒内应被限流
-        assert limiter.acquire("p") > 0.0
+        limiter = RateLimiter.get_instance()
+        # 第一次请求
+        wait1 = limiter.acquire("test_min_interval")
+        assert wait1 == 0.0
+        # 立即第二次请求应被限流（最小间隔 1.0 秒）
+        wait2 = limiter.acquire("test_min_interval")
+        assert wait2 > 0.0
+        assert wait2 <= 1.0  # 最多等待 1 秒
 
 
 class TestRateLimiterRecord:
     """record_429 / record_success / get_stats 测试。"""
 
-    def test_record_429_increments_counter(self) -> None:
-        limiter = RateLimiter(config=_make_config())
-        limiter.record_429("p")
+    def test_record_429_updates_state(self) -> None:
+        limiter = RateLimiter.get_instance()
+        # 记录 429 错误
+        limiter.record_429("test_429")
         stats = limiter.get_stats()
-        assert stats["total_429s"] == 1
-        assert stats["total_throttled"] == 1
-        assert "p" in stats["cooldown_providers"]
+        # 跨进程模式下 stats 结构不同，只检查基本结构
+        assert "requests_in_window" in stats or "cross_process" in stats
+
+    def test_record_success_updates_state(self) -> None:
+        limiter = RateLimiter.get_instance()
+        limiter.record_success("test_success")
+        stats = limiter.get_stats()
+        assert "requests_in_window" in stats or "cross_process" in stats
 
     def test_get_stats_shape(self) -> None:
-        limiter = RateLimiter(config=_make_config())
-        limiter.acquire("p")
-        limiter.record_429("p")
+        limiter = RateLimiter.get_instance()
+        limiter.acquire("test_stats")
         stats = limiter.get_stats()
-        assert "total_requests" in stats
-        assert "total_throttled" in stats
-        assert "total_429s" in stats
-        assert "cooldown_providers" in stats
-        assert "config" in stats
-        assert stats["config"]["max_requests_per_second"] == 2
+        # 验证基本字段存在
+        assert "max_per_window" in stats
+        assert "min_delay" in stats
+        assert "window_seconds" in stats
+        assert "cross_process" in stats
+        assert stats["max_per_window"] == 40
+        assert stats["min_delay"] == 1.0
+        assert stats["window_seconds"] == 60.0
 
 
-class TestGetRateLimiter:
-    """get_rate_limiter 单例测试。"""
+class TestRateLimiterCrossProcess:
+    """跨进程限流模式测试（需要环境变量）。"""
 
-    def test_get_rate_limiter_returns_same_instance(self) -> None:
-        from trade_krono_cli.data_providers.rate_limiter import get_rate_limiter
+    def test_cross_process_mode_via_env(self, monkeypatch) -> None:
+        """测试跨进程模式通过环境变量启用。"""
+        monkeypatch.setenv("TRADE_KRONO_CROSS_PROCESS_RATE_LIMIT", "1")
+        # 重新导入以触发环境变量检查
+        import importlib
 
-        r1 = get_rate_limiter()
-        r2 = get_rate_limiter()
-        assert r1 is r2
+        import trade_krono_cli.data_providers.rate_limiter as rl
+        importlib.reload(rl)
+
+        limiter = rl.RateLimiter.get_instance()
+        wait = limiter.acquire("test_cross")
+        # 跨进程模式下也应返回等待时间（可能为 0）
+        assert wait >= 0.0
+
+        # 恢复环境
+        monkeypatch.delenv("TRADE_KRONO_CROSS_PROCESS_RATE_LIMIT", raising=False)
+        importlib.reload(rl)
+
+
+class TestGlobalFunctions:
+    """全局函数接口测试（向后兼容）。"""
+
+    def test_acquire_function(self) -> None:
+        from trade_krono_cli.data_providers.rate_limiter import acquire
+        wait = acquire("test_global_acquire")
+        assert wait >= 0.0
+
+    def test_record_429_function(self) -> None:
+        from trade_krono_cli.data_providers.rate_limiter import record_429
+        record_429("test_global_429")
+        # 无异常即通过
+
+    def test_record_success_function(self) -> None:
+        from trade_krono_cli.data_providers.rate_limiter import record_success
+        record_success("test_global_success")
+        # 无异常即通过
+
+    def test_get_stats_function(self) -> None:
+        from trade_krono_cli.data_providers.rate_limiter import get_stats
+        stats = get_stats()
+        assert "max_per_window" in stats
+        assert stats["max_per_window"] == 40
+
+
+class TestRateLimiterConstants:
+    """常量导出测试。"""
+
+    def test_constants_exported(self) -> None:
+        from trade_krono_cli.data_providers.rate_limiter import (
+            MAX_REQUESTS_PER_WINDOW,
+            MIN_REQUEST_DELAY,
+            WINDOW_SECONDS,
+        )
+        assert MIN_REQUEST_DELAY == 1.0
+        assert WINDOW_SECONDS == 60.0
+        assert MAX_REQUESTS_PER_WINDOW == 40

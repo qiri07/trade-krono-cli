@@ -102,8 +102,11 @@ from scripts._utils.provider_chain import (  # noqa: E402, F401
 from scripts._utils.ticker import (  # noqa: E402, F401
     is_bse_code,
     is_bse_or_hk,
+    is_convertible_bond_ticker,
     is_etf_ticker,
+    is_index_ticker,
     is_st_name,
+    is_valid_astock,
     market_key,
     normalize_ticker_key,
     strip_ticker_prefix,
@@ -299,7 +302,6 @@ def get_stock_name(ticker: str) -> str:
     Returns:
         股票全名，或未找到时返回原代码字符串
     """
-    from scripts._utils.ticker import normalize_ticker_key
 
     # 步骤 1：直接用 6 位数字键查找（例如 '600050'、'000049'）
     code_digits = ''.join(filter(str.isdigit, ticker))
