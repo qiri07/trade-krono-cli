@@ -1,0 +1,2 @@
+# 每周一 20:00 运行每周数据维护
+0 20 * * 1 cd /run/media/onai/MyDisk/Work/trade-krono-cli && uv run python scripts/weekly_maintenance.py >> logs/weekly_maintenance.log 2>&1
