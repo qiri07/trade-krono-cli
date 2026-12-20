@@ -196,15 +196,9 @@ def evaluate_ticker(
     # 根据各项指标判定健康度，出现指定负值情况直接判定为 0 分
     # 否则保持满分 100
     score = 100.0
-    
+
     # PE 负值：直接判定为 0 分
-    if metrics.pe_ttm is not None and metrics.pe_ttm < 0:
-        score = 0.0
-    # ROE 中位数负值：直接判定为 0 分
-    elif metrics.roe_median_5y_10y is not None and metrics.roe_median_5y_10y < 0:
-        score = 0.0
-    # 资产负债率越界：直接判定为 0 分
-    elif metrics.debt_to_asset is not None and (metrics.debt_to_asset < 0 or metrics.debt_to_asset > 100):
+    if metrics.pe_ttm is not None and metrics.pe_ttm < 0 or metrics.roe_median_5y_10y is not None and metrics.roe_median_5y_10y < 0 or metrics.debt_to_asset is not None and (metrics.debt_to_asset < 0 or metrics.debt_to_asset > 100):
         score = 0.0
     # 现金流负值：直接判定为 0 分
     elif metrics.operating_cashflow_3y_sum_positive is False:
@@ -214,11 +208,15 @@ def evaluate_ticker(
     elif metrics.net_profit is not None and metrics.net_profit < 100_000_000:
         score = 0.0
         reasons.append("net_profit_low")
+    # 最新归母净利润<1亿（10000万）：直接判定为 0 分
+    elif metrics.parent_net_profit is not None and metrics.parent_net_profit < 100_000_000:
+        score = 0.0
+        reasons.append("parent_net_profit_low")
     # 否则保持满分 100（无需额外扣分）
-    
+
     score = max(0.0, min(100.0, score))
     metrics.health_score = score
-    
+
     return reasons
 
 

@@ -171,6 +171,8 @@ def build_universe(
                     m.pb_percentile_5y = data.get("pb_percentile_5y")
                     m.debt_to_asset = data.get("debt_to_asset")
                     m.roe_median_5y_10y = data.get("roe_median_5y_10y")
+                    m.net_profit = data.get("net_profit")
+                    m.parent_net_profit = data.get("parent_net_profit")
                     m.net_profit_3y_all_positive = data.get(
                         "net_profit_3y_all_positive"
                     )

@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING
 from loguru import logger
 
 from scripts._utils.kline_share import get_kline_cached
+from scripts._utils.metadata import get_cache_db_path
 from trade_krono_cli.kline_quality import repair_kline
 
 if TYPE_CHECKING:
@@ -23,7 +24,9 @@ def _load_kline_to_date(
     复用 scripts._utils.kline_share.get_kline_cached 的进程内缓存，
     避免逐只重复的 SQLite 查询与 pickle 反序列化。
     """
-    db_path_str = str(db_path) if db_path is not None else None
+    if db_path is None:
+        db_path = get_cache_db_path()
+    db_path_str = str(db_path)
     df = get_kline_cached(ticker, db_path_str, date_str)
     if df is None or df.empty:
         return None

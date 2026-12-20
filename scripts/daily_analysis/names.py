@@ -229,3 +229,10 @@ def _get_stock_name(ticker: str) -> str:
         _NAME_FAILED.add(ticker)
         logger.debug(f"{ticker} 名称查询失败: {e}")
     return ""
+
+
+# Alias for backwards compatibility and unified entry point
+# Can be used as: from scripts._utils import get_stock_name
+# Or directly: from scripts.daily_analysis.names import get_stock_name
+get_stock_name = _get_stock_name
+

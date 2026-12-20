@@ -68,17 +68,31 @@ def main(full_decode: bool = False, quality: bool = True) -> None:
 
     # ── 2. 重复检查 ──────────────────────────────────────────
     logger.info("【2. 重复检查】")
+    # 真正的重复：相同 (ticker, start, end, adjustflag, freq) 组合出现多次
+    cur.execute("""
+        SELECT ticker, start, end, adjustflag, freq, COUNT(*) as cnt
+        FROM kline_cache
+        GROUP BY ticker, start, end, adjustflag, freq
+        HAVING cnt > 1
+    """)
+    true_dupes = cur.fetchall()
+    if true_dupes:
+        logger.info(f"  ❌ 发现 {len(true_dupes)} 组真正重复记录:")
+        for row in true_dupes[:5]:
+            logger.info(f"     {row[0]} start={row[1]} end={row[2]} adj={row[3]} freq={row[4]}: {row[5]}条")
+    else:
+        logger.info("  ✅ 无真正重复记录（主键组合唯一）")
+
+    # 补充：统计每只股票的行数分布（多条记录正常：不同 adjustflag/日期范围）
     cur.execute("""
         SELECT ticker, COUNT(*) as cnt FROM kline_cache
         GROUP BY ticker HAVING cnt > 1
     """)
-    dupes = cur.fetchall()
-    if dupes:
-        logger.info(f"  ❌ 发现 {len(dupes)} 只股票有重复:")
-        for row in dupes[:5]:
+    multi_rows = cur.fetchall()
+    if multi_rows:
+        logger.info(f"  ℹ️  {len(multi_rows)} 只股票有多行记录（正常：不同 adjustflag/日期范围）")
+        for row in multi_rows[:5]:
             logger.info(f"     {row[0]}: {row[1]}条")
-    else:
-        logger.info("  ✅ 无重复记录（每只股票恰好1条）")
     logger.info("")
 
     # ── 3. 空/小数据检查 ─────────────────────────────────────
@@ -312,8 +326,8 @@ def main(full_decode: bool = False, quality: bool = True) -> None:
     issues: list[str] = []
     warnings: list[str] = []
 
-    if dupes:
-        issues.append(f"重复记录 {len(dupes)} 只")
+    if true_dupes:
+        issues.append(f"真正重复记录 {len(true_dupes)} 组")
     if empty > 0:
         issues.append(f"空数据 {empty} 条")
     if tiny > 0:

@@ -344,6 +344,10 @@ def _fetch_one_financial(
                     data["roe_median_5y_10y"] = _median_of_column(
                         df_fin, "净资产收益率(%)"
                     )
+                    data["net_profit"] = _safe_float(latest.get("净利润(元)"))
+                    data["parent_net_profit"] = _safe_float(
+                        latest.get("归母净利润(元)")
+                    )
                     data["net_profit_3y_all_positive"] = _n_periods_all_positive(
                         df_fin, "扣除非经常性损益后的净利润(元)", n=3
                     )

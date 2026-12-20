@@ -78,6 +78,7 @@ class TickerMetrics:
     dividend_yield: float | None = None  # 股息率 TTM（%）
     fcf_3y_sum: float | None = None  # 近3年自由现金流累计（operating_cashflow - capex）
     net_profit: float | None = None  # 最新净利润（元，用于低净利过滤）
+    parent_net_profit: float | None = None  # 最新归母净利润（元，用于低净利过滤）
     debt_to_asset: float | None = None  # 资产负债率（%）
     roe_median_5y_10y: float | None = None  # 近5-10年 ROE 中位数（%）
     pe_percentile_5y: float | None = None  # PE 近5年历史分位（0-100）
@@ -118,6 +119,8 @@ class TickerMetrics:
             "roe_median_5y_10y": self.roe_median_5y_10y,
             "pe_percentile_5y": self.pe_percentile_5y,
             "pb_percentile_5y": self.pb_percentile_5y,
+            "net_profit": self.net_profit,
+            "parent_net_profit": self.parent_net_profit,
             "net_profit_3y_all_positive": self.net_profit_3y_all_positive,
             "operating_cashflow_3y_sum_positive": self.operating_cashflow_3y_sum_positive,
             "dividend_3y_consecutive": self.dividend_3y_consecutive,

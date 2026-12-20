@@ -55,6 +55,73 @@ def is_etf_ticker(ticker: str) -> bool:
     return False
 
 
+def is_index_ticker(ticker: str) -> bool:
+    """判断 ticker 是否为股票指数。
+
+    上证指数系列：sh.000xxx（000001~000999，如 000001 上证综合指数、000300 沪深300）；
+    深证指数系列：sz.399xxx（399001~399999，如 399001 深证成指、399006 创业板指）。
+
+    Args:
+        ticker: 带交易所前缀的 ticker，如 "sh.000001"、"sz.399001"。
+
+    Returns:
+        True 表示该 ticker 是股票指数。
+    """
+    if "." not in ticker:
+        return False
+    prefix, code = ticker.split(".", 1)
+    if prefix == "sh":
+        return code.startswith("000")
+    if prefix == "sz":
+        return code.startswith("399")
+    return False
+
+
+def is_convertible_bond_ticker(ticker: str) -> bool:
+    """判断 ticker 是否为可转换债券（转债）。
+
+    沪市转债：11xxxx、12xxxx 开头（如 sh.110075、sh.123456）；
+    深市转债：12xxxx 开头（如 sz.123456）。
+
+    Args:
+        ticker: 带交易所前缀的 ticker，如 "sh.110075"、"sz.123456"。
+
+    Returns:
+        True 表示该 ticker 是可转债。
+    """
+    if "." not in ticker:
+        return False
+    prefix, code = ticker.split(".", 1)
+    if prefix == "sh":
+        return code[:2] in ("11", "12")
+    if prefix == "sz":
+        return code.startswith("12")
+    return False
+
+
+def is_valid_astock(ticker: str) -> bool:
+    """判断 ticker 是否为有效的 A 股股票（全局统一过滤口径）。
+
+    同时排除：北交所、港股、ETF、指数、可转债、ST/退市（由元数据/名称判断需
+    单独传入 metadata，本函数仅做代码前缀层面的过滤）。
+
+    等价于：not is_bse_or_hk(t) and not is_etf_ticker(t) and not is_index_ticker(t)
+    and not is_convertible_bond_ticker(t)。
+
+    Args:
+        ticker: 带交易所前缀的 ticker，如 "sh.600519"。
+
+    Returns:
+        True 表示该 ticker 是纯 A 股股票（非 ST、非转债、非指数、非 ETF）。
+    """
+    return (
+        not is_bse_or_hk(ticker)
+        and not is_etf_ticker(ticker)
+        and not is_index_ticker(ticker)
+        and not is_convertible_bond_ticker(ticker)
+    )
+
+
 # ── A 股股票代码段 ──────────────────────────────────────────────────────
 # 沪市主板 600/601/603/605、科创板 688/689；深市主板 000/001/002/003、创业板 300/301。
 # 其余（可转债 123、指数 399/000、基金 15x/16x/18x/50x/52x 等）均非股票。

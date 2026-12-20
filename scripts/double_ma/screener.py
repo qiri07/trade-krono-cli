@@ -19,7 +19,9 @@ from scripts._utils import (
     get_cache_db_path,
     get_kline_cached,
     is_bse_or_hk,
+    is_convertible_bond_ticker,
     is_etf_ticker,
+    is_index_ticker,
     ticker_to_thscode,
 )
 from scripts.double_ma.cards import _print_top30
@@ -75,10 +77,12 @@ def process_ticker(
         筛选结果字典，不通过时返回 None
     """
     is_etf = is_etf_ticker(ticker)
+    is_index = is_index_ticker(ticker)
+    is_cb = is_convertible_bond_ticker(ticker)
     is_hk = ticker.startswith("hk.")
 
-    # 港股和北交所不适用 A 股的 ST 判断和 PE 逻辑
-    if is_bse_or_hk(ticker) and not is_hk:
+    # 港股、北交所、指数、可转债、ETF 不进入 A 股选股逻辑
+    if is_bse_or_hk(ticker) or is_index or is_cb or is_etf:
         return None
 
     # 查询 K 线数据（线程安全：get_kline_cached 内部 RLock 保护缓存，
@@ -217,6 +221,8 @@ def run_lite(
     logger.info(f"元数据: {len(metadata)} 条, ST 股票: {len(st_set)} 只")
 
     all_tickers = get_all_tickers()
+    # 市场范围过滤：仅保留 A 股，剔除 ETF/北交所/港股
+    all_tickers = [t for t in all_tickers if not is_etf_ticker(t) and not is_bse_or_hk(t)]
     logger.info(f"总股票数: {len(all_tickers)}")
 
     # ── 前置统一股票池过滤（ST/北交所/ETF/次新/停牌/低价/低流动性/市值） ──
@@ -349,8 +355,29 @@ def run_full(
     # ── PE/名称/行业 回退：本地 metadata 过期时从 Fuyao API 批量补充 ─────
     if results:
         _fill_pe_and_industry(results)
-        # PE 缺失的股票不因数据不可得被整体剔除（run_lite skip_pe 已保留）；
-        # Phase 2 的 ROE/净利润过滤会再做基本面判定。
+        # 若 Fuyao API 不可达导致名称仍为空，从 stock_name_cache 补漏
+        if any(not s.get("name") for s in results):
+
+            from scripts._utils import get_sqlite_conn
+            from scripts.stock_name_cache import resolve_stock_names
+            conn = get_sqlite_conn(get_cache_db_path())
+            try:
+                name_cache_map = resolve_stock_names(
+                    conn,
+                    [s["ticker"] for s in results if not s.get("name")],
+                    query_name=None,
+                )
+            finally:
+                conn.close()
+            for s in results:
+                if not s.get("name"):
+                    bare = s["ticker"].split(".")[-1]
+                    cached = name_cache_map.get(s["ticker"]) or name_cache_map.get(bare)
+                    if cached:
+                        s["name"] = str(cached)
+            missing_name = sum(1 for s in results if not s.get("name"))
+            if missing_name:
+                logger.warning(f"⚠️  仍有 {missing_name} 只股票名称未能补充")
 
     # ── Phase 2: ROE + 净利润 过滤 ──────────────────────────────────────
     logger.info("\nPhase 2: ROE + 净利润 过滤...")

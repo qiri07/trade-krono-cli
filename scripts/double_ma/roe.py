@@ -118,7 +118,12 @@ def load_profit_from_cache(buffett_cache_path: Path) -> dict[str, float]:
         thscode = parts[1]  # e.g. "601838.SH"
         try:
             d = json.loads(data_str)
-            items = d.get("items", [])
+            if isinstance(d, dict):
+                items = d.get("items", [])
+            elif isinstance(d, list):
+                items = d
+            else:
+                continue
             if not items:
                 continue
             # 按 fiscal_year 降序取最新

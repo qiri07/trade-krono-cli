@@ -91,12 +91,6 @@ def compute_kline_metrics(
     return out
 
 
-# compute_kline_metrics 只需尾部 30 根（avg_amount_20d / suspension_days_30d /
-# last close）；60 覆盖次新判定（min_listing_bars=20），bars 语义对
-# < 60 根的股票仍精确，>= 60 根只影响信息字段。
-_TAIL_ROWS = 60
-
-
 def _read_kline_metrics(
     ticker: str,
     db_path: str,
@@ -108,7 +102,7 @@ def _read_kline_metrics(
     避免逐只重复的 SQLite 查询与 pickle 反序列化；tail_rows 限制返回行数，
     指标计算无需全量历史。
     """
-    df = get_kline_cached(ticker, db_path, date_str, tail_rows=_TAIL_ROWS)
+    df = get_kline_cached(ticker, db_path, date_str)
     return compute_kline_metrics(df, date_str)
 
 

@@ -11,7 +11,9 @@ from typing import Any
 
 from scripts._utils.constants import ST_NAME_KEYWORDS_MINIMAL
 from scripts._utils.ticker import (
+    is_convertible_bond_ticker,
     is_etf_ticker,
+    is_index_ticker,
     is_st_name,
     normalize_ticker_key,
     strip_ticker_prefix,
@@ -72,8 +74,13 @@ def load_metadata_index(
             continue
         normalized = normalize_ticker_key(str(key))
         if not include_non_astock:
-            # 过滤非 A 股：港股、北交所、ETF
-            if normalized.startswith(("hk.", "bj.")) or is_etf_ticker(normalized):
+            # 过滤非 A 股：港股、北交所、ETF、指数、可转债
+            if (
+                normalized.startswith(("hk.", "bj."))
+                or is_etf_ticker(normalized)
+                or is_index_ticker(normalized)
+                or is_convertible_bond_ticker(normalized)
+            ):
                 continue
         index.setdefault(normalized, value)
         if include_bare_keys:
@@ -104,6 +111,8 @@ def exclusion_reason(
     exclude_bse: bool = True,
     exclude_hk: bool = True,
     exclude_etf: bool = False,
+    exclude_index: bool = False,
+    exclude_convertible_bond: bool = False,
 ) -> str | None:
     """返回单只票被剔除的结构性原因（不含估值判断）。
 
@@ -117,9 +126,12 @@ def exclusion_reason(
         exclude_bse: 是否剔除北交所。
         exclude_hk: 是否剔除港股。
         exclude_etf: 是否剔除 ETF。
+        exclude_index: 是否剔除股票指数（sh.000xxx / sz.399xxx）。
+        exclude_convertible_bond: 是否剔除可转债（sh.11xxxx/12xxxx / sz.12xxxx）。
 
     Returns:
-        命中的原因键（``"hk"`` / ``"bse"`` / ``"etf"`` / ``"st"``），未命中返回 ``None``。
+        命中的原因键（``"hk"`` / ``"bse"`` / ``"etf"`` / ``"index"`` /
+        ``"convertible_bond"`` / ``"st"``），未命中返回 ``None``。
     """
     from scripts._utils.ticker import is_bse_code
 
@@ -129,6 +141,10 @@ def exclusion_reason(
         return "bse"
     if exclude_etf and is_etf_ticker(ticker):
         return "etf"
+    if exclude_index and is_index_ticker(ticker):
+        return "index"
+    if exclude_convertible_bond and is_convertible_bond_ticker(ticker):
+        return "convertible_bond"
     if exclude_st and metadata is not None:
         meta = _lookup_meta(metadata, ticker)
         if bool(meta.get("is_st")):
