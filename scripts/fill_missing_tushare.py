@@ -46,10 +46,11 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from scripts._utils import get_provider_chain, get_sqlite_conn  # noqa: E402
+from scripts._utils.kline_share import merge_with_cached  # noqa: E402
 from scripts.fill_missing.cli import _is_eligible_ticker  # noqa: E402
 from scripts.fill_missing.constants import INCREMENTAL_LOOKBACK_DAYS  # noqa: E402
 from scripts.fill_missing.dates import get_expected_date  # noqa: E402
-from scripts.fill_missing.fetch import _merge_with_cached, fetch_today_incremental  # noqa: E402
+from scripts.fill_missing.fetch import fetch_today_incremental  # noqa: E402
 from trade_krono_cli.bs_session import _ensure_bs_login  # noqa: E402
 from trade_krono_cli.cache import get_cache  # noqa: E402
 from trade_krono_cli.data_providers.factory import get_data_factory  # noqa: E402
@@ -521,7 +522,7 @@ def fill_kline_for_tickers(
             results[ticker] = "无有效行"
             continue
 
-        combined = _merge_with_cached(cache, ticker, fresh)
+        combined = merge_with_cached(cache, ticker, fresh)
         cache.set_kline(
             ticker,
             combined["timestamps"].min().strftime("%Y-%m-%d"),

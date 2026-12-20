@@ -24,6 +24,7 @@ import logging
 import os
 import sqlite3  # noqa: F401  (重导出：测试 patch scripts._utils.sqlite3.connect 需要)
 import subprocess  # noqa: F401  (供 _trigger_sync 使用；保留向后兼容)
+from collections.abc import Sequence
 from datetime import datetime  # noqa: F401  (重导出：测试 patch scripts._utils.datetime 需要)
 from pathlib import Path
 from typing import Any
@@ -263,7 +264,7 @@ def fetch_hk_pe_snapshot(
     return result
 
 
-__all__ = [
+__all__: Sequence[str] = [  # type: ignore[assignment]
     # 子模块重导出（无需列出，由各子模块 __all__ 管控，此处仅显式导出本模块局部定义）
     "expected_trading_day",
     "is_post_close_trading_window",

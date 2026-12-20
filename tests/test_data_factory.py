@@ -43,6 +43,7 @@ class TestProviderChain:
             "efinance",
             "easyquotation",
             "adk",
+            "baidu",
         ]
 
     def test_custom_primary(self) -> None:
@@ -255,7 +256,7 @@ class TestFetchKlineFallback:
             result = factory.fetch_kline("sh.600519", "2026-01-01", "2026-01-02")
 
         assert result is not None
-        # p1 健康检查失败但仍会被尝试实际拉取（返回空数据后降级）
-        assert mock_p1.fetch_kline.call_count == 1
+        # p1 健康检查失败但仍会被尝试实际拉取（返回空数据后重试，再降级）
+        assert mock_p1.fetch_kline.call_count == 2
         # p2 作为降级源成功拉取
         assert mock_p2.fetch_kline.call_count == 1

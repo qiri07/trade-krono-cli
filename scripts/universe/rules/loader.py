@@ -6,16 +6,18 @@ UNIVERSE_RULES_PATH 覆盖路径。
 """
 
 import os
+from typing import Any
+
 import yaml
-from typing import Any, Dict, Optional
 
 RULES_PATH_ENV = "UNIVERSE_RULES_PATH"
 DEFAULT_RULES_PATH = "scripts/universe/rules/filters.yaml"
 
 
-def _load_rules(path: Optional[str] = None) -> Dict[str, Any]:
+def _load_rules(path: str | None = None) -> dict[str, Any]:
     """加载规则配置文件。"""
     rules_path = path or os.getenv(RULES_PATH_ENV, DEFAULT_RULES_PATH)
+    assert rules_path is not None
     try:
         with open(rules_path, 'r', encoding='utf-8') as f:
             return yaml.safe_load(f)
@@ -33,10 +35,10 @@ def _load_rules(path: Optional[str] = None) -> Dict[str, Any]:
 
 
 # 全局缓存
-_rules_cache: Optional[Dict[str, Any]] = None
+_rules_cache: dict[str, Any] | None = None
 
 
-def get_rules() -> Dict[str, Any]:
+def get_rules() -> dict[str, Any]:
     """获取当前规则配置（带缓存）。"""
     global _rules_cache
     if _rules_cache is None:

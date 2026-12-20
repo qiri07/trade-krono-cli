@@ -91,10 +91,8 @@ class RateLimiter:
             _request_log.clear()
             # 清理跨进程状态文件
             if _RATE_STATE_FILE.exists():
-                try:
+                with suppress(OSError):
                     _RATE_STATE_FILE.unlink()
-                except OSError:
-                    pass
 
     def acquire(self, provider: str = "default") -> float:
         """获取请求许可，返回需要等待的秒数(0.0 表示可立即请求)。

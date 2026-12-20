@@ -77,12 +77,12 @@ class _FakeCache:
 
 
 class TestMergeWithCached:
-    """_merge_with_cached：并集合并、同日以新数据为准、结果升序。"""
+    """merge_with_cached：并集合并、同日以新数据为准、结果升序。"""
 
     def test_returns_fresh_data_when_cache_empty(self) -> None:
         """库内无记录时直接返回新数据（已排序）。"""
         cache = _FakeCache(existing=None)
-        merged = fetcher._merge_with_cached(
+        merged = fetcher.merge_with_cached(
             cache, "sh.600519", _df(["2026-11-19", "2026-11-18"], [2.0, 1.0])
         )
         assert list(merged["timestamps"].dt.strftime("%Y-%m-%d")) == [
@@ -93,7 +93,7 @@ class TestMergeWithCached:
     def test_union_keeps_cached_dates_missing_from_fresh(self) -> None:
         """新数据缺少的交易日仍保留在库内结果里（不丢历史）。"""
         cached = _df(["2026-11-17", "2026-11-19"], [1.0, 3.0])
-        merged = fetcher._merge_with_cached(
+        merged = fetcher.merge_with_cached(
             _FakeCache(cached), "hk.09677", _df(["2026-11-17", "2026-09-30"], [9.0, 8.0])
         )
         assert list(merged["timestamps"].dt.strftime("%Y-%m-%d")) == [
@@ -105,7 +105,7 @@ class TestMergeWithCached:
     def test_same_day_prefers_fresh_value(self) -> None:
         """同一交易日出现两次时，以新拉取的数据为准。"""
         cached = _df(["2026-11-19"], [1.0])
-        merged = fetcher._merge_with_cached(
+        merged = fetcher.merge_with_cached(
             _FakeCache(cached), "sh.600519", _df(["2026-11-19"], [2.0])
         )
         assert len(merged) == 1

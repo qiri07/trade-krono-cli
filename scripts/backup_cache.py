@@ -68,6 +68,43 @@ def get_backup_dir() -> Path:
     return get_cache_dir() / "backups"
 
 
+def _cleanup_orphan_tmp_files(backup_dir: Path) -> int:
+    """清理备份目录中孤儿 .tmp 文件（由前次备份中断残留）。
+
+    删除形如 <stem>_YYYYMMDD_HHMMSS[.ffffff].<ext>.tmp
+    以及同名 .tmp-journal 文件，这些文件不应出现在正常备份中。
+
+    只保留文件名匹配 <stem>_YYYYMMDD_HHMMSS[_ffffff].(db|json) 格式的备份，
+    删除所有 .tmp / .tmp-journal 孤儿文件。
+
+    Returns:
+        删除的文件计数。
+    """
+    import re
+
+    deleted = 0
+    if not backup_dir.exists():
+        return deleted
+    # 只处理 pipeline_cache 和 metadata 两类文件
+    for stem in ("pipeline_cache", "metadata"):
+        # 匹配: <stem>_YYYYMMDD_HHMMSS[_ffffff].(db|json) 以及它们的 .tmp / .tmp-journal
+        pattern = re.compile(
+            rf"^{stem}_(\d{{8}})_(\d{{6}})(_\d{{6}})?\.(db|json)(\.tmp|\.tmp-journal)?$"
+        )
+        for f in backup_dir.iterdir():
+            if f.is_file() and pattern.match(f.name):
+                try:
+                    f.unlink()
+                    # 同时删除关联的 .tmp-journal 文件（如果基文件已被删除但 journal 仍存）
+                    journal = f.parent / f"{f.stem}.tmp-journal"
+                    if journal.exists():
+                        journal.unlink()
+                        deleted += 1
+                except OSError:
+                    pass
+    return deleted
+
+
 def backup_all(
     keep: int = DEFAULT_KEEP,
     *,
@@ -86,6 +123,11 @@ def backup_all(
     """
     cache_dir = get_cache_dir()
     backup_dir = cache_dir / "backups"
+
+    # 首先清理孤儿 .tmp 文件（前次备份中断残留）
+    deleted = _cleanup_orphan_tmp_files(backup_dir)
+    if deleted:
+        logger.info(f"🧹 清理了 {deleted} 个孤儿 .tmp 备份文件")
 
     logger.info(f"📦 开始备份数据文件（目标目录: {backup_dir}）")
     results: dict[str, Path | None] = {}

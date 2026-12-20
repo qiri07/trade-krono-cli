@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
@@ -21,7 +22,7 @@ from scripts._utils import (
     market_key,
 )
 from scripts.fill_missing.constants import CACHE_DB, FETCH_TIMEOUT, WORKERS
-from scripts.fill_missing.dates import get_expected_date
+from scripts.fill_missing.dates import get_expected_date, get_today_date
 from scripts.fill_missing.db_queries import (
     _has_sufficient_history,
     _has_today_data,
@@ -47,7 +48,8 @@ def _is_eligible_ticker(ticker: str) -> bool:
     """判断 ticker 是否在 fill_missing 的拉取范围内。
 
     ETF 由 scripts/etf_history_sync.py 统一拉取，在此剔除；北交所（bj.）
-    与选股流程保持一致剔除；港股（hk.）放行，供用户补拉港股数据。
+    与选股流程保持一致剔除。港股（hk.）由市场范围过滤（_in_market_scope）
+    统一处理，不在此处剔除。
 
     Args:
         ticker: 带交易所前缀的 ticker，如 "sh.600519" / "hk.00700" / "bj.920001"。
@@ -55,7 +57,10 @@ def _is_eligible_ticker(ticker: str) -> bool:
     Returns:
         True 表示应由本脚本拉取，False 表示剔除。
     """
-    return not is_etf_ticker(ticker) and not is_bse_code(ticker.split(".")[-1])
+    return (
+        not is_etf_ticker(ticker)
+        and not is_bse_code(ticker.split(".")[-1])
+    )
 
 
 # --markets 可选取值 → 展示名（"all" 表示本脚本可拉取的全部市场）
@@ -163,10 +168,16 @@ def main(
         return provider, n_rows, detail
 
     # ── 前置步骤：数据安全备份（在任何写入操作前自动备份）─────────────────
-    if backup and not dry_run:
+    # 检查是否已由 flow_runner 的 backup step 完成（通过环境变量标记），
+    # 避免 standalone 运行时与 flow_runner 备份重复
+    backup_done = os.getenv("TRADE_KRONO_BACKUP_DONE", "0") == "1"
+    if backup and not dry_run and not backup_done:
         from scripts.backup_cache import backup_all
 
         backup_all(keep=10)
+        # 标记备份已完成，后续流程可直接跳过
+        if not dry_run:
+            os.environ["TRADE_KRONO_BACKUP_DONE"] = "1"
 
     # ── 第一步：检查当前缺失情况 ─────────────────────────────
     print_missing_report(fetch_missing_report())
@@ -198,9 +209,10 @@ def main(
 
     factory = get_data_factory()
 
-    # 加载已完成和失败进度（断点续传）
-    completed_tickers: set[str] = _load_completed_tickers()
-    failed_tickers_cache: set[str] = _load_failed_tickers()
+    # 加载已完成和失败进度（断点续传），使用日期隔离防止跨日数据污染
+    today = get_today_date()
+    completed_tickers: set[str] = _load_completed_tickers(date_str=today)
+    failed_tickers_cache: set[str] = _load_failed_tickers(date_str=today)
     if completed_tickers:
         print(f"📍 检测到已完成进度：{len(completed_tickers)} 只股票已成功拉取，将跳过")
     if failed_tickers_cache:
@@ -244,6 +256,14 @@ def main(
         print(f"ℹ️  加入 {len(retry_failed)} 只之前失败的股票进行重试")
     if failed_before > len(failed_tickers) - len(retry_failed):
         print(f"ℹ️  跳过 {failed_before - len(failed_tickers) + len(retry_failed)} 只已完成的股票")
+
+    # P2-1: Step 1 全市场短路 - 如果没有需要处理的股票，直接跳过第二步
+    if not failed_tickers:
+        print("ℹ️  无需补拉的股票（全部已完成或因 ETF/北交所/市场范围被剔除），跳过历史数据补拉")
+        # 继续进入今日增量步骤
+        print("✅ 历史数据补拉完成")
+        _flush_completed(completed_tickers, failed_tickers_cache, date_str=today)
+
     success_13 = 0
     failed_13 = []
     with ThreadPoolExecutor(max_workers=WORKERS) as executor:
@@ -267,21 +287,21 @@ def main(
                     )
                 if provider == "timeout":
                     failed_13.append((ticker, f"超时 {FETCH_TIMEOUT}s"))
-                    _mark_failed(ticker, completed_tickers, failed_tickers_cache)
+                    _mark_failed(ticker, completed_tickers, failed_tickers_cache, date_str=today)
                     print(f"  ⏱️  {i}/{len(failed_tickers)} 超时: {ticker}")
                 elif provider == "failed":
                     failed_13.append((ticker, detail))
-                    _mark_failed(ticker, completed_tickers, failed_tickers_cache)
+                    _mark_failed(ticker, completed_tickers, failed_tickers_cache, date_str=today)
                     print(f"  ❌ {i}/{len(failed_tickers)} 失败: {ticker} ({detail[:60]})")
                 else:
                     success_13 += 1
-                    _mark_completed(ticker, completed_tickers, failed_tickers_cache)
+                    _mark_completed(ticker, completed_tickers, failed_tickers_cache, date_str=today)
                     print(
                         f"  ✅ {i}/{len(failed_tickers)} {ticker}: {provider} 拉取 {n_rows} 条 {detail}"
                     )
             except Exception as e:
                 failed_13.append((ticker, str(e)))
-                _mark_failed(ticker, completed_tickers, failed_tickers_cache)
+                _mark_failed(ticker, completed_tickers, failed_tickers_cache, date_str=today)
                 print(f"  ❌ {i}/{len(failed_tickers)} 异常: {ticker} ({e})")
     print(
         f"\n第二步结果: 成功 {success_13}/{len(failed_tickers)}, 失败 {len(failed_13)}/{len(failed_tickers)}"
@@ -289,7 +309,7 @@ def main(
     if failed_13:
         print(f"   仍失败: {[t for t, _ in failed_13]}")
     print()
-    _flush_completed(completed_tickers, failed_tickers_cache)
+    _flush_completed(completed_tickers, failed_tickers_cache, date_str=today)
 
     # ── 第三步：检查哪些股票缺少今日数据 ───────────────────────
     print("=" * 60)
@@ -392,13 +412,13 @@ def main(
                         )
                     if provider in ("timeout", "failed"):
                         failed_today.append((ticker, detail))
-                        _mark_failed(ticker, completed_tickers, failed_tickers_cache)
+                        _mark_failed(ticker, completed_tickers, failed_tickers_cache, date_str=today)
                     else:
                         success_today += 1
-                        _mark_completed(ticker, completed_tickers, failed_tickers_cache)
+                        _mark_completed(ticker, completed_tickers, failed_tickers_cache, date_str=today)
                 except Exception as e:
                     failed_today.append((ticker, str(e)))
-                    _mark_failed(ticker, completed_tickers, failed_tickers_cache)
+                    _mark_failed(ticker, completed_tickers, failed_tickers_cache, date_str=today)
             time.sleep(1)  # 短暂休息避免API限流
 
     print(
@@ -407,7 +427,7 @@ def main(
     if failed_today:
         print(f"   仍失败: {[t for t, _ in failed_today]}")
     print()
-    _flush_completed(completed_tickers, failed_tickers_cache)
+    _flush_completed(completed_tickers, failed_tickers_cache, date_str=today)
 
     # ── 第四步：最终统计 ───────────────────────────────────────
     print("=" * 60)

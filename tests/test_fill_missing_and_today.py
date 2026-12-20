@@ -121,8 +121,8 @@ class TestMainFlags:
         monkeypatch.setattr(cli, "fetch_missing_report", lambda: {"today": "2026-10-30"})
         monkeypatch.setattr(cli, "print_missing_report", lambda r: None)
         monkeypatch.setattr(cli, "get_failed_tickers", lambda: [])
-        monkeypatch.setattr(cli, "_load_completed_tickers", lambda: set())
-        monkeypatch.setattr(cli, "_load_failed_tickers", lambda: set())
+        monkeypatch.setattr(cli, "_load_completed_tickers", lambda date_str=None: set())
+        monkeypatch.setattr(cli, "_load_failed_tickers", lambda date_str=None: set())
         monkeypatch.setattr(cli, "_flush_completed", lambda *a, **k: None)
 
         # mock 今日查询 SQL（main 内联的 sqlite3.connect）与拉取函数

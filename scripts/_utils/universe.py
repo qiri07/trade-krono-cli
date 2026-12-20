@@ -103,6 +103,8 @@ def filter_stock_universe(
     exclude_bse: bool = True,
     exclude_hk: bool = True,
     exclude_etf: bool = False,
+    exclude_index: bool = True,
+    exclude_convertible_bond: bool = True,
     max_pe: float | None = None,
     min_pb: float | None = None,
     min_market_cap: float | None = None,
@@ -110,7 +112,8 @@ def filter_stock_universe(
     """统一股票池过滤引擎。
 
     各选股/扫描脚本在扫描全市场前应统一调用本函数，避免重复实现
-    ST / 北交所 / 港股 / ETF / PE / PB / 市值过滤逻辑，保证口径一致。
+    ST / 北交所 / 港股 / ETF / 指数 / 转债 / PE / PB / 市值过滤逻辑，
+    保证口径一致。
 
     Args:
         tickers: 带前缀 ticker 列表，如 ``["sh.600519", "hk.00700", "bj.920001"]``。
@@ -120,6 +123,8 @@ def filter_stock_universe(
         exclude_bse: 是否剔除北交所（``bj.`` 前缀或 920 开头裸代码）。
         exclude_hk: 是否剔除港股（``hk.`` 前缀）。
         exclude_etf: 是否剔除 ETF（``sh.5x`` / ``sh.58x`` / ``sz.15x`` 等前缀）。
+        exclude_index: 是否剔除股票指数（sh.000xxx / sz.399xxx）。
+        exclude_convertible_bond: 是否剔除可转债（sh.11xxxx/12xxxx / sz.12xxxx）。
         max_pe: PE 上限。``pe >= max_pe`` 或 ``pe <= 0``（亏损/无效）时剔除。
         min_pb: PB 下限，``pb < min_pb`` 时剔除（用于资不抵债过滤）。
         min_market_cap: 最小市值（亿元），低于此值时剔除。
@@ -138,6 +143,8 @@ def filter_stock_universe(
                 exclude_bse=exclude_bse,
                 exclude_hk=exclude_hk,
                 exclude_etf=exclude_etf,
+                exclude_index=exclude_index,
+                exclude_convertible_bond=exclude_convertible_bond,
             )
             is not None
         ):
