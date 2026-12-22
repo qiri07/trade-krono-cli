@@ -35,6 +35,7 @@ _TEMPLATES: dict[str, str] = {
     "six_dim": "six_dim_screen_{dc}.json",
     "launch_signal": "launch_signal_{dc}.json",
     "fivemust": "fivemust_screen_{dc}.csv",
+    "strict": "strict_screen_{dc}.txt",
 }
 
 # czsc 缠论信号结果文件名（在 outputs/czsc_signal_scan/，不在 _RESULTS）
@@ -56,6 +57,7 @@ _SOURCE_LABELS: dict[str, str] = {
     "six_dim": "六维选股",
     "launch_signal": "大行情启动信号",
     "fivemust": "五必筛选",
+    "strict": "严格筛选",
 }
 
 
@@ -267,6 +269,19 @@ def _codes_from_fivemust(path: Path) -> set[str]:
     return codes
 
 
+def _codes_from_strict_screen(path: Path) -> set[str]:
+    """从严格筛选 txt 提取通过股票的 6 位代码集合。
+
+    每行格式：  600519 | PE=15.23 | 负债率=45.6 | 股息率=3.5% | CFO_3y>0=True
+    提取行首的 6 位数字作为代码。
+    """
+    if not path.exists():
+        return set()
+    text = path.read_text(encoding="utf-8")
+    found = set(re.findall(r"^\s*(\d{6})\s*\|", text, re.MULTILINE))
+    return {code for code in found if _valid_code6(code)}
+
+
 def _codes_from_czsc_csv(path: Path) -> set[str]:
     """从 czsc 信号扫描 CSV 提取 6 位代码集合。
 
@@ -370,6 +385,7 @@ def collect_source_sets(
         results_dir / fmaps["launch_signal"]
     )
     result["fivemust"] = _codes_from_fivemust(results_dir / fmaps["fivemust"])
+    result["strict"] = _codes_from_strict_screen(results_dir / fmaps["strict"])
 
     # czsc 缠论信号（两个预设，独立于其他选股线计数）
     dc, _ = _date_tags(date_str)

@@ -140,6 +140,7 @@ def run(
         "macd_ma": results_dir / f"macd_ma_screener_{dc}.json",
         "six_dim": results_dir / f"six_dim_screen_{dc}.json",
         "launch_signal": results_dir / f"launch_signal_{dc}.json",
+        "strict": results_dir / f"strict_screen_{dc}.txt",
     }
     _czsc_files = [
         (czsc_dir / f"matched_bi_ma_{dc}.csv", "czsc_bi_ma"),
@@ -225,20 +226,21 @@ def run(
 
     # 传统交集过滤（独立路径，记录通过名单用于并集/交集模式）
     # 复用 scripts.combined_stock_intersect.build_intersection（唯一交集实现）
+    # 确保 min_sources 最小值为 1，避免 filter_mode="legacy" 时因参数为 0 产生空结果
+    effective_legacy_min_sources = args.min_sources if args.min_sources and args.min_sources > 0 else 1
     legacy_filtered: list[dict[str, Any]] = []
-    if args.min_sources and args.min_sources > 0:
-        legacy_cands = build_intersection(source_sets, args.min_sources)
-        legacy_filtered = [
-            {
-                "code": c.code,
-                "hit_sources": list(c.sources),
-                "hit_count": c.hit_count,
-            }
-            for c in legacy_cands
-        ]
+    legacy_cands = build_intersection(source_sets, effective_legacy_min_sources)
+    legacy_filtered = [
+        {
+            "code": c.code,
+            "hit_sources": list(c.sources),
+            "hit_count": c.hit_count,
+        }
+        for c in legacy_cands
+    ]
     legacy_codes = {c["code"] for c in legacy_filtered}
     logger.info(
-        f"传统交集过滤（最少 {args.min_sources} 条线）：{len(legacy_filtered)} 只通过"
+        f"传统交集过滤（最少 {effective_legacy_min_sources} 条线）：{len(legacy_filtered)} 只通过"
     )
 
     # 按 filter_mode 合并两路过滤结果
