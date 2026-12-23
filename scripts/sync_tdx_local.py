@@ -402,13 +402,14 @@ def _update_sync_plan(handled_tickers: list[str]) -> None:
 
 
 def _get_tdx_handled_tickers(vipdoc_dir: Path, markets: list[str], tickers: list[str] | None = None) -> list[str]:
-    """获取 TDX 本地有数据的 ticker 列表（用于更新 sync plan）。"""
+    """获取 TDX 本地有数据的 ticker 列表（用于更新 sync plan）。仅返回 A 股。"""
     handled: list[str] = []
     for m in markets:
         found = discover_tickers(vipdoc_dir, m)
         if tickers:
             found = [(t, p) for t, p in found if t in tickers]
-        handled.extend([t for t, _ in found])
+        # 仅保留 A 股，排除 ETF/债券/指数/北交所/港股
+        handled.extend([t for t, _ in found if _is_a_share_ticker(t)])
     return handled
 
 
