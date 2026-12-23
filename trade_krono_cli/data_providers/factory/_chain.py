@@ -26,9 +26,13 @@ if TYPE_CHECKING:
 def default_fallbacks() -> list[str]:
     """默认降级顺序：akshare → tencent → mootdx → tushare → tonghuashun → efinance → easyquotation → adk → baidu。
 
-    tencent（腾讯财经）作为兜底补充源：不封 IP、覆盖沪深 A 股 / ETF / 沪深指数且带估值 / 市值 / 换手
-    字段，主源不可达或缺少估值字段时自动降级使用。北交所由 tonghuashun 提供。adk（a-stock-data/adata）
-    作为链尾兜底源。baidu（百度股市通）提供历史 PE/PB/市值序列，作为估值维度补充源。
+    akshare（stock_zh_a_spot_em）作为首选：全市场一次性快照，批量获取效率高；
+    网络不可用时自动降级到后续源。tencent（腾讯财经）作为兜底补充源：不封 IP、
+    覆盖沪深 A 股 / ETF / 沪深指数且带估值 / 市值 / 换手字段。北交所由 tonghuashun 提供。
+    efinance（免费开源，无需 API Key）提供行业、PE(TTM)、PB、毛利率等基础元数据，
+    稳定性高、无封 IP 风险，适合作为元数据的主数据源（通过 DATA_PROVIDER=efinance 配置）。
+    adk（a-stock-data/adata）作为链尾兜底源。
+    baidu（百度股市通）提供历史 PE/PB/市值序列，作为估值维度补充源。
     """
     return [
         "akshare",

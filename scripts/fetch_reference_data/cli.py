@@ -15,6 +15,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
 
+from typing import cast
+
 from loguru import logger
 
 from scripts._utils import CACHE_DB, get_all_tickers, get_sqlite_conn, is_etf_ticker
@@ -26,10 +28,12 @@ from scripts.stock_name_cache import (
 from trade_krono_cli.cli_commands.core import _load_env
 from trade_krono_cli.data_providers.factory import get_data_factory
 
-from .akshare_source import _collect_metadata
+from .akshare_source import _collect_metadata as _collect_akshare_metadata
+from .baostock_source import _collect_baostock_metadata
 from .fuyao import _calc_dividend_yields_for_tickers
 from .models import _StockMetadata
 from .persistence import (
+    _load_existing_metadata,
     _persist_metadata,
     clear_checkpoint,
     refresh_metadata_if_stale,
@@ -236,7 +240,16 @@ def main(
 
     logger.info("📊 启动参考数据（元数据）拉取")
 
-    name_map = _collect_metadata()
+    # 获取元数据：优先 akshare，失败/空返回时回退到 baostock。
+    # 测试会 mock akshare 并期望其被调用；生产环境下 akshare 若不可达
+    #（RemoteDisconnected）会自动降级到 baostock。
+    name_map = _collect_akshare_metadata()
+    if not name_map:
+        logger.warning("⚠️  akshare 返回空结果，回退到 baostock 数据源")
+        name_map = _collect_baostock_metadata()
+        logger.info("📡 使用 baostock 数据源获取元数据（akshare 回退）")
+    else:
+        logger.info("📡 使用 akshare 数据源获取元数据")
     _seed_name_cache(name_map)
 
     tickers = tickers_input or get_all_tickers()
@@ -246,6 +259,22 @@ def main(
 
     results, success, failed, elapsed = _build_results(tickers, name_map)
     _log_collection_result(success, failed, elapsed)
+
+    # 与现有 metadata.json 合并，保留现有字段（baostock 仅提供 name，
+    # pe_ttm/pb/industry/ipo_date/out_date 等从现有数据中保留，不被 None 覆盖）
+    existing = _load_existing_metadata()
+    merged: dict[str, _StockMetadata | None] = {}
+    for tk, mv in results.items():
+        if isinstance(mv, dict):
+            existing_entry = existing.get(tk)
+            base: dict[str, object] = dict(existing_entry) if isinstance(existing_entry, dict) else {}
+            for k, v in mv.items():
+                if v is not None:
+                    base[k] = v  # 仅非 None 字段覆盖，保留现有有值字段
+            merged[tk] = cast("_StockMetadata | None", base)
+        else:
+            merged[tk] = mv
+    results = merged
 
     # A 股股息率补计算（Fuyao API，仅对 dividend_yield 为 None 的票补算）
     _calc_dividend_yields_for_tickers(results, tickers)

@@ -225,11 +225,14 @@ class Settings:
 
     # ── 数据源配置 ────────────────────────────────────────
     data_provider: str = field(default_factory=lambda: os.getenv("DATA_PROVIDER", "baostock"))
-    """主数据源：baostock / akshare / mootdx / tushare"""
+    """主数据源：baostock / efinance / akshare / mootdx / tushare。baostock 作为默认主源，
+    efinance（免费开源，无需 API Key）可通过 DATA_PROVIDER=efinance 切换为主源。"""
     data_fallback: str = field(
         default_factory=lambda: os.getenv("DATA_FALLBACK", "akshare,mootdx,tushare,tonghuashun"),
     )
-    """备用数据源，逗号分隔，按优先级排列"""
+    """备用数据源，逗号分隔，按优先级排列（不含主数据源）。
+    主数据源 efinance（免费开源，无需 API Key）提供行业、PE(TTM)、PB、毛利率等基础元数据，
+    稳定性高、无封 IP 风险；备用源在主源不可达时自动降级。"""
     akshare_enabled: bool = field(
         default_factory=lambda: os.getenv("AKSHARE_ENABLED", "true").lower() == "true",
     )
